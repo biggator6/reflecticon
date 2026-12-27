@@ -5,7 +5,7 @@ state_tag DP4KIT
 settings_name ReflecticonDP4
 inputs 2
 own_mix no
-midi_input no
+midi_input yes
 param 0 config Int 0 51 14
 param 1 presetA Int -1 99 -1
 param 2 presetB Int -1 99 -1
@@ -142,3 +142,35 @@ param 119 soloA Bool 0 1 0
 param 120 soloB Bool 0 1 0
 param 121 soloC Bool 0 1 0
 param 122 soloD Bool 0 1 0
+param 123 slotA24 Float 0 1 0 sync soft
+param 124 slotA25 Float 0 1 0 sync soft
+param 125 slotA26 Float 0 1 0 sync soft
+param 126 slotA27 Float 0 1 0 sync soft
+param 127 slotA28 Float 0 1 0 sync soft
+param 128 slotA29 Float 0 1 0 sync soft
+param 129 slotA30 Float 0 1 0 sync soft
+param 130 slotA31 Float 0 1 0 sync soft
+param 131 slotB24 Float 0 1 0 sync soft
+param 132 slotB25 Float 0 1 0 sync soft
+param 133 slotB26 Float 0 1 0 sync soft
+param 134 slotB27 Float 0 1 0 sync soft
+param 135 slotB28 Float 0 1 0 sync soft
+param 136 slotB29 Float 0 1 0 sync soft
+param 137 slotB30 Float 0 1 0 sync soft
+param 138 slotB31 Float 0 1 0 sync soft
+param 139 slotC24 Float 0 1 0 sync soft
+param 140 slotC25 Float 0 1 0 sync soft
+param 141 slotC26 Float 0 1 0 sync soft
+param 142 slotC27 Float 0 1 0 sync soft
+param 143 slotC28 Float 0 1 0 sync soft
+param 144 slotC29 Float 0 1 0 sync soft
+param 145 slotC30 Float 0 1 0 sync soft
+param 146 slotC31 Float 0 1 0 sync soft
+param 147 slotD24 Float 0 1 0 sync soft
+param 148 slotD25 Float 0 1 0 sync soft
+param 149 slotD26 Float 0 1 0 sync soft
+param 150 slotD27 Float 0 1 0 sync soft
+param 151 slotD28 Float 0 1 0 sync soft
+param 152 slotD29 Float 0 1 0 sync soft
+param 153 slotD30 Float 0 1 0 sync soft
+param 154 slotD31 Float 0 1 0 sync soft

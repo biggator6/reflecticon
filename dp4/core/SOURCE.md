@@ -129,17 +129,30 @@ page up and steady sines at eight levels on 1U 40 (EQ-Compressor), `meter()` on 
 OS's LCD printed at every level. `check_machine` section 8 checks it through the plugin against the LCD at
 three levels.
 
-**The modulation pages are not slots.** 55 of the 62 algorithms end in two modulation routings, their last
-8 fields: Mod1/Mod2 Src, Destination Parameter, Param Range Min and Max (`core/catalog.h`, `modulation`: the
-first list field named "Mod..." whose names are the controllers). The OS's names for the sources, the same in
-every algorithm, are "Off" and "Cntrl-1 MIDI Control#004", "Cntrl-2 MIDI Control#071", "Cntrl-3 MIDI Pitch
-Bend", "Cntrl-4 MIDI Aftertouch", "Cntrl-5 MIDI Note Veloc", "Cntrl-6 DP4 Analog CV In", "Cntrl-7 DP4 Ftsw1
-Toggle", "Cntrl-8 Mod Wheel #001": MIDI controllers, the rear CV input and footswitch 1. There is no internal
-LFO or envelope among them. The plugin passes no MIDI to the unit, has no CV input and draws no footswitch, so
-no source can move and a routing does nothing. The slots therefore stop at the last field before those pages:
-23 per unit, the most any algorithm has (NonLin Reverb 1-3; `check_machine` section 9 prints the figure from the
-catalog and checks every loadable algorithm). A few fields before them also pick a controller (3.3 sec DDL's
-DelaySet, Tempo Delay's "FtSw 1 Tapping"); they stay, and do nothing for the same reason.
+**The modulation pages.** 55 of the 62 algorithms end in two modulation routings, their last 8 fields: Mod1/Mod2
+Src, Destination Parameter, Param Range Min and Max (`core/catalog.h`, `modulation`: the first list field named
+"Mod..." whose names are the controllers). They are slots like the rest: 31 per unit, the most any algorithm has
+(NonLin Reverb 1-3, 23 of them before those pages; `check_machine` section 9). The table began with 23, so 24-31 are
+at its end. The OS prints a destination as a field number; the plugin adds that field's name ("03 Bass Fc").
+
+The sources are the unit's eight system controllers, after a cold start "Cntrl-1 MIDI Control#004", "Cntrl-2 MIDI
+Control#071", "Cntrl-3 MIDI Pitch Bend", "Cntrl-4 MIDI Aftertouch" (channel and key), "Cntrl-5 MIDI Note Veloc",
+"Cntrl-6 DP4 Analog CV In", "Cntrl-7 DP4 Ftsw1 Toggle" and "Cntrl-8 Mod Wheel #001". The OS takes them on one
+channel, its Control Chan (`$49BB`, channel 7 after a cold start; System parameter 35 in the DP/4 Musician's Manual).
+The plugin passes the host's notes, controllers, pressure and bend on, whatever their channel, on that one
+(`Engine::midi`, `pump_midi`); not program changes or SysEx, by which the driver loads and edits. A message goes only
+between the driver's own and between loads; where many wait, a controller's newest value replaces its older one
+(`ModMidi`). The CV input and footswitch 1 do not move in the plugin.
+
+The OS writes a moved value where the parameter is, so the slot's readout follows the source. It is not offered to the
+host after the load's own value: the host's value stays as set. `check_machine` section 11 (`m`) checks each MIDI
+source against the output.
+
+The editor marks the parameter a routing moves (`Readouts::motion`): Mod1 or Mod2 beside its name, a line for the
+range, and a marker and the readout at the value now, read from the unit's fields as each block ends (`Shown::area`);
+its slider stays at the value set. The range is Param Range Min and Max as shares (of 127) of the field's own range:
+over the Parametric EQ's 13 fields the OS's ends come within a step of it, or 1 % on the frequencies. The OS glides to a
+new value, about 0.4 s from end to end.
 
 **Which units have a page (round 12).** A unit gets its page, its bypass and bypass mode rows and its slots
 whenever it runs an algorithm of its own, whether or not it takes a preset of its own. The Preset row and its

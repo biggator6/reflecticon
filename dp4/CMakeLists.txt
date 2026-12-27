@@ -7,6 +7,7 @@ add_machine_plugin(dp4
     BUNDLE_ID "net.joelanders.reflecticon.dp4"
     MANUFACTURER_CODE Rflx
     PLUGIN_CODE Dp04
+    MIDI_INPUT   # the modulation pages' sources (controllers, bend, pressure, velocity); makes the AU a music effect
     VST3_CATEGORIES Fx Reverb
     RELEASE_ROMS "Ensoniq DP/4 v1.15: the OS EPROM (32 KB) and the data EPROM (128 KB)"
     # the DP/4 and DP/2 share the ES5510 core in ensoniq/

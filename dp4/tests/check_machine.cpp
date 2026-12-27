@@ -24,12 +24,15 @@
 //      OS names them; a routing change sent while audio runs, read back from the OS, and the OS's after a load
 //      adopted; Solo: the outputs with each part soloed add up to the whole, a unit soloed sounds as the OS's own
 //      bypass and kill leave it, and letting go gives the whole back.
-// check_machine ROM_DIR [SECTIONS]: SECTIONS (e.g. "18"; 0 is section 10) runs only those.
+//  11. MIDI: each modulation source the plugin can play moves a parameter, from any channel; the moved parameter is not
+//      written to the host; a program change of the host's is not passed on; a parameter set during a dense
+//      controller stream arrives, and the stream's last value stands.
+// check_machine ROM_DIR [SECTIONS]: SECTIONS (e.g. "18"; 0 is section 10, m section 11) runs only those.
 //
 // The editor's size is checked outside this program, with the kit's shot tool (from the build dir, DP4_ROMPATH
 // set to the ROM folder, or the remembered paths). Every page with a button and the hardware view must fit
 // 1512 x 900 pt; each command prints every size and exits 1 if any is over. Every configuration, then every
-// preset (-1 is "the configuration's") on every unit that takes one under each arrangement (4U: config 50; 2U on
+// preset (-1 is the configuration's own) on every unit that takes one under each arrangement (4U: config 50; 2U on
 // A and C: 51; 1U on A and B, 2U on C: 41; 1U on each: 43), then the editor with no ROMs:
 //   dp4/dp4_editor_shot_artefacts/Release/dp4_editor_shot fit=1512x900 sweep=config:0:51
 //   dp4/dp4_editor_shot_artefacts/Release/dp4_editor_shot fit=1512x900 config=50 sweep=presetA:-1:99
@@ -76,6 +79,18 @@ int param(const char* id) {
         if (T().info.params[i].id == id) return int(i);
     std::fprintf(stderr, "no parameter %s\n", id);
     std::exit(2);
+}
+int slot_id(int u, int k) {
+    char id[16];
+    std::snprintf(id, sizeof id, "slot%c%02d", 'A' + u, k + 1);
+    return param(id);
+}
+// Field f is a modulation routing's destination, and the name the plugin gives its value v: the parameter it moves
+bool is_dest(const dp4::Catalog::Algorithm& al, int f) { return al.modulation > 0 && (f == al.modulation + 1 || f == al.modulation + 5); }
+std::string dest_name(const dp4::Catalog::Algorithm& al, int v) {
+    char b[64];
+    std::snprintf(b, sizeof b, "%02d %s", v, v <= al.last && al.field[v].ok ? al.field[v].label : "-");
+    return v ? b : "Off";
 }
 constexpr size_t kState = 32768 + 16;   // the battery RAM and the driver's trailer (Engine::battery)
 
@@ -163,15 +178,16 @@ int main(int argc, char** argv) {
             std::vector<float> v;   // config, preset A-D
             const char* want[5];
         };
-        const char* own = "the configuration's";
+        const char* own = "Configuration: ";   // ... and what it runs there: named in full for configuration 43
+        const char *own43a = "Configuration: Small Room Rev", *own43c = "Configuration: Small Plate", *own43d = "Configuration: Hall Reverb";
         const char* inA = "";   // a unit joined to the one before it: its box goes (Info::hide_unused)
         const char* inC = "";
         const Case cases[] = {
             {{14, -1, -1, -1, -1}, {"14 Bloom Room", own, inA, own, inC}},
             {{0, -1, -1, -1, -1}, {"00 MonoInVocalSetup", own, inA, inA, inA}},
             {{21, -1, -1, -1, -1}, {"21 Rm1 Rm2 Hall", own, own, own, inC}},
-            {{43, 54, 4, -1, -1}, {"43 4 Mono Reverbs", "54 Large Plate Rev", "04 Slam Plate", own, own}},
-            {{43, -1, 4, -1, -1}, {"43 4 Mono Reverbs", own, "04 Slam Plate", own, own}},
+            {{43, 54, 4, -1, -1}, {"43 4 Mono Reverbs", "54 Large Plate Rev", "04 Slam Plate", own43c, own43d}},
+            {{43, -1, 4, -1, -1}, {"43 4 Mono Reverbs", own43a, "04 Slam Plate", own43c, own43d}},
             {{50, 3, 7, -1, -1}, {"50 Select 4U Psets", "03 PhaseFlange Verb", inA, inA, inA}},
             {{51, 5, -1, 7, -1}, {"51 Select 2U Psets", "05 Horn Verb", inA, "07 Phased Hall", inC}},
         };
@@ -184,7 +200,7 @@ int main(int argc, char** argv) {
             bool ok = r.status.empty();
             std::string got;
             for (int k = 0; k < 5; k++) {
-                ok = ok && r.param[size_t(k)] == c.want[k];
+                ok = ok && (c.want[k] == own ? r.param[size_t(k)].rfind(own, 0) == 0 && r.param[size_t(k)].size() > std::strlen(own) : r.param[size_t(k)] == c.want[k]);
                 got += (k ? " / " : "") + r.param[size_t(k)];
             }
             char what[48];
@@ -399,7 +415,7 @@ int main(int argc, char** argv) {
             auto unit_a = [&](const kit::Readouts& r) {
                 std::string o;
                 for (int k = 0; k < dp4::kSlots; k++) {
-                    const size_t i = size_t(param("slotA01") + k);
+                    const size_t i = size_t(slot_id(0, k));
                     o += r.label[i] + "=" + r.param[i] + ";";
                 }
                 return o;
@@ -475,7 +491,7 @@ int main(int argc, char** argv) {
             auto unit_c = [&](const kit::Readouts& r) {
                 std::string o;
                 for (int k = 0; k < dp4::kSlots; k++) {
-                    const size_t i = size_t(param("slotC01") + k);
+                    const size_t i = size_t(slot_id(2, k));
                     o += r.label[i] + "=" + r.param[i] + ";";
                 }
                 return o;
@@ -896,10 +912,12 @@ int main(int argc, char** argv) {
                         std::string want_label, want_value, why;
                         dp4::PageReader::Field f;
                         bool want_meter = false;   // GainChange: the readout is the OS's dB text for the meter now
-                        if (al && k + 1 <= un.last && k + 1 <= al->before_modulation() && pr.field(u, k + 1, &f)) {
+                        const bool dest = al && k + 1 <= un.last && is_dest(*al, k + 1);
+                        if (al && k + 1 <= un.last && pr.field(u, k + 1, &f)) {
                             want_label = al->field[k + 1].label;
                             want_meter = f.read_only && pr.is_meter(u, k + 1);
                             want_value = want_meter ? "(a meter: [+-]NNdB)" : f.read_only ? "" : f.reading[0] ? f.reading : " ";
+                            if (dest) want_value = dest_name(*al, f.value);
                             const std::string page = squash(f.lcd);
                             size_t a = 0;
                             while (a < want_label.size()) {
@@ -929,8 +947,8 @@ int main(int argc, char** argv) {
                                 pr.set_value(u, k + 1, x);
                                 dp4::PageReader::Field g;
                                 pr.field(u, k + 1, &g);
-                                texts.push_back(g.reading);
-                                is_list = is_list && word(g.reading);
+                                texts.push_back(dest ? dest_name(*al, x) : std::string(g.reading));
+                                is_list = is_list && (dest || word(g.reading));
                             }
                             pr.set_value(u, k + 1, f.value);
                         }
@@ -948,7 +966,7 @@ int main(int argc, char** argv) {
                                                    std::to_string(f.min + int(n));
                                 if (list_why.empty() && r.param[i] != ch->names[size_t(f.value - f.min)]) list_why = "the readout is not the name for its value";
                             }
-                            if (pick_preset < 0 && c.config == 43 && c.unit == 0 && u == 0 && ch->names.size() >= 3) pick_preset = c.preset, pick_k = k;
+                            if (pick_preset < 0 && k + 1 <= al->before_modulation() && c.config == 43 && c.unit == 0 && u == 0 && ch->names.size() >= 3) pick_preset = c.preset, pick_k = k;
                         }
                         if (!list_why.empty() && !list_bad++)
                             first_list_bad = std::string(what) + ", unit " + char('A' + u) + " slot " + std::to_string(k + 1) + " [" + want_label + "]: " + list_why;
@@ -977,20 +995,19 @@ int main(int argc, char** argv) {
                 const dp4::Catalog::Algorithm* al = cat.algorithm(a);
                 if (!al) continue;
                 algs++;
-                for (int f = 1; f <= al->before_modulation(); f++)
+                for (int f = 1; f <= al->last; f++)
                     if (!std::strncmp(al->field[f].label, "Field ", 6) && !fallback++)
                         fallbacks = std::string(al->name) + " field " + std::to_string(f) + " [" + al->field[f].label + "]";
-                for (int f = 1; f <= al->before_modulation(); f++)
+                for (int f = 1; f <= al->last; f++)
                     for (int g = 1; g < f; g++)
                         if (!al->field[f].label[0] || std::strcmp(al->field[f].label, al->field[g].label) == 0) {
                             if (!dup++) dups = std::string(al->name) + " fields " + std::to_string(g) + " and " + std::to_string(f) + " [" + al->field[f].label + "]";
                         }
             }
             check(algs == 62 && dup == 0 && fallback == 0,
-                  std::to_string(algs) + " algorithms in the catalog, the fields before the modulation pages: every one named from the OS's "
+                  std::to_string(algs) + " algorithms in the catalog, all their fields: every one named from the OS's "
                   "pages (no \"Field N\" fallback), none alike" + (dup ? " (" + std::to_string(dup) + " alike, first " + dups + ")" : "") +
                       (fallback ? " (" + std::to_string(fallback) + " fallback names, first " + fallbacks + ")" : ""));
-            // (the modulation sources, two lists in most algorithms, are not slots: core/SOURCE.md)
             check(built && list_bad == 0 && list_slots > 30 && pick_preset >= 0,
                   std::to_string(list_slots) + " slots are lists (" + std::to_string(lists_seen.size()) + " of the catalog's lists, on the 79 presets): "
                   "their names the drawer's texts over the range, each name's value on its raw, the readout the name for the value held; "
@@ -1050,7 +1067,7 @@ int main(int argc, char** argv) {
                       "); the list pointer " + (same_ptr ? "the same" : "NOT the same") + " across two RAM copies");
             p.v[PPresetA].store(-1);
             h->sync();
-            until(*h, PPresetA, [](const std::string& r) { return r == "the configuration's"; });
+            until(*h, PPresetA, [](const std::string& r) { return r.rfind("Configuration: ", 0) == 0; });
             const kit::Readouts r2 = h->readouts();
             const bool other = r2.label != r1.label;
             check(other && r2.choices && r2.choices != r1.choices, std::string("back to config 43's own preset (another algorithm on A): ") +
@@ -1129,7 +1146,7 @@ int main(int argc, char** argv) {
             adopt(*h, p);
             const std::string r0 = h->readouts().param[size_t(a03)], l0 = h->readouts().label[size_t(a03)];
             const std::string slots43 = slots_of(h->readouts());
-            {   // Preset A's menu: the 1U presets under their types, "the configuration's" first with none
+            {   // Preset A's menu: the 1U presets under their types, the configuration's own first with none
                 const auto r = h->readouts();
                 const auto* c = r.choices && r.choices->size() > size_t(PPresetA) ? &(*r.choices)[size_t(PPresetA)] : nullptr;
                 auto cc = [&](size_t k) { return c && k < c->columns.size() ? c->columns[k] : std::string("(none)"); };
@@ -1164,14 +1181,14 @@ int main(int argc, char** argv) {
                 const kit::PanelState ps = h->panel();
                 int stale = 0;
                 for (int k = 0; k < dp4::kSlots; k++) {
-                    const size_t i = size_t(a03 - 2 + k);   // slotA01-slotA23
+                    const size_t i = size_t(slot_id(0, k));
                     stale += i < ps.adopt.size() && !std::isnan(ps.adopt[i]);
                 }
                 check(stale == 0, "right after preset A back to the configuration's: " + std::to_string(stale) +
                                       " of unit A's slots still offered with preset 54's values");
                 adopt(*h, p);
             }
-            until(*h, PPresetA, [](const std::string& r) { return r == "the configuration's"; });
+            until(*h, PPresetA, [](const std::string& r) { return r.rfind("Configuration: ", 0) == 0; });
             check(at_once43 == slots43 && slots_of(h->readouts()) == slots43,
                   "back to the configuration's preset: config 43's names and values at once and after the load" +
                       (at_once43 == slots43 ? std::string() : " [" + at_once43 + "] against [" + slots43 + "]"));
@@ -1533,9 +1550,9 @@ int main(int argc, char** argv) {
         for (int a = 0; built && a < dp4::PageReader::kAlgorithms; a++)
             if (const auto* al = cat->algorithm(a))
                 most = std::max(most, al->last), most_before = std::max(most_before, al->before_modulation()), with_mod += al->modulation > 0;
-        check(built && most_before == dp4::kSlots,
+        check(built && most == dp4::kSlots && with_mod == 55,
               "the catalog: the most fields an algorithm has " + std::to_string(most) + ", the most before the modulation pages " +
-                  std::to_string(most_before) + " (" + std::to_string(with_mod) + " algorithms have them) = the slots per unit, " +
+                  std::to_string(most_before) + " (" + std::to_string(with_mod) + " algorithms have them); the slots per unit " +
                   std::to_string(dp4::kSlots));
         // the times (the host's tempo sync): what every configuration's units and every 1U, 2U and 4U preset load
         // shows on each time field, against the catalog's time for that value; no time's text depends on the
@@ -1637,8 +1654,8 @@ int main(int argc, char** argv) {
             if (!al) continue;
             const int before = al->before_modulation();
             int meters = 0;
-            for (int f = 1; f <= before; f++) meters += al->field[f].read_only;
-            const int expect = before;
+            for (int f = 1; f <= al->last; f++) meters += al->field[f].read_only;
+            const int expect = al->last > 0 ? al->last : 0;
             const Way& w = way[size_t(a)];
             std::string result, why;
             int shown = -1;
@@ -1657,7 +1674,7 @@ int main(int argc, char** argv) {
                     const size_t i = size_t(slot(w.unit, k));
                     const bool on = !r.param[i].empty();
                     shown += on;
-                    const bool want_on = k + 1 <= before;
+                    const bool want_on = k + 1 <= al->last;
                     const bool meter_row = r.choices && i < r.choices->size() && (*r.choices)[i].meter;
                     if (on != want_on && why.empty()) why = "slot " + std::to_string(k + 1) + (on ? " shown" : " hidden");
                     else if (meter_row != (want_on && al->field[k + 1].read_only) && why.empty())
@@ -1686,7 +1703,7 @@ int main(int argc, char** argv) {
             }
         }
         check(built && loaded == matched && loaded + unloadable == 62 && loaded > 40,
-              std::to_string(loaded) + " algorithms loaded, the slots shown = their fields before the modulation pages (the meters as meter "
+              std::to_string(loaded) + " algorithms loaded, the slots shown = their fields, the modulation pages too (the meters as meter "
               "rows, no other), named as the catalog: " + std::to_string(matched) + " of " + std::to_string(loaded) + "; " + std::to_string(unloadable) +
               " not loadable from the plugin (" + std::to_string(empty_unloadable) + " of them with no fields; the panel's algorithm select "
               "picks 1U presets)" + (first_bad.empty() ? "" : "; first " + first_bad));
@@ -1771,7 +1788,7 @@ int main(int argc, char** argv) {
         // "X:<algorithm>" over "Mix=NN Volume=NN", where the unit runs an algorithm of its own; on a unit ganged
         // into the unit before it, it opens that unit's page (config 41: D's key shows "C:3.3 sec DDL 2U"). The
         // plugin shows a unit's bypass, bypass mode and slots exactly where the OS gives it a page of its own:
-        // as many slots as the named algorithm has fields before its modulation pages, Mix and Volume reading as
+        // as many slots as the named algorithm has fields, Mix and Volume reading as
         // the page prints them. A unit key on the unit the OS has selected bypasses it (the panel's second press);
         // it is then pressed again, which takes the bypass off. Several fresh instances at once, each taking the
         // next load.
@@ -1886,7 +1903,7 @@ int main(int argc, char** argv) {
                         const auto* al = cat->algorithm(a);
                         if (!al || trim(std::string(al->name).substr(0, 14)) != name) continue;
                         named = true;
-                        fits = fits || al->before_modulation() == n;
+                        fits = fits || al->last == n;
                     }
                     if (!named || !fits) {
                         why = "unit " + uu + (named ? " slots against the catalog's " : " no catalog algorithm named [") + name + (named ? "" : "]") + ": " + seen;
@@ -2039,7 +2056,7 @@ int main(int argc, char** argv) {
             for (auto& [id, x] : after) p.v[size_t(param(id.c_str()))].store(x);
             host->sync();
             run_audio(*host, 2.0);   // every case the same time from the load: the units' LFOs at the same phase
-            const int n = 3 * 48000;
+            const int n = 563 * 256;   // whole blocks (3 * 48000 is not a multiple of 256)
             std::vector<float> in(static_cast<size_t>(n), 0.0f), l(static_cast<size_t>(n), 0.0f), rr(static_cast<size_t>(n), 0.0f);
             in[100] = 0.5f;
             for (int a = 0; a < n; a += 256) {
@@ -2106,6 +2123,146 @@ int main(int argc, char** argv) {
         const Run back = solo_run({{"soloC", 1}}, {{"soloC", 0}});
         const float eBack = diff(back, all);
         check(eBack < 2e-3f * top, "Solo C let go: all four again, off by " + std::to_string(eBack) + " of " + std::to_string(top));
+    }
+
+    if (!only || std::strchr(only, 'm')) {
+        std::printf("11. MIDI and the modulation pages\n");
+        Params p(t.info);
+        kit::Host* hp = nullptr;
+        p.v[PConfig].store(43.0f);
+        p.v[POutputs].store(0.0f);    // outputs 1/2: unit A alone on the left
+        p.v[PPresetA].store(88.0f);   // Parametric EQ: 21 fields, the modulation pages 14-21
+        render(t, roms, p, 48000, 0.2, [](int) { return 256; }, &hp);
+        std::unique_ptr<kit::Host> h(hp);
+        run_audio(*h, 6.0);
+        adopt(*h, p);
+        h->sync();
+        run_audio(*h, 0.5);
+        auto set = [&](int k, float x) {
+            p.v[size_t(slot_id(0, k))].store(x);
+            h->sync();
+            run_audio(*h, 0.4);
+        };
+        auto reads = [&](int k) {
+            h->refresh_readouts();
+            return h->readouts().param[size_t(slot_id(0, k))];
+        };
+        auto send = [&](std::initializer_list<uint8_t> b) { h->midi(b.begin(), int(b.size()), 0); };
+        double phase = 0;
+        auto level = [&] {   // a 1 kHz sine at -12 dB on both inputs for 0.2 s: the left output's peak
+            std::vector<float> in(9600), l(9600), r(9600);
+            for (float& x : in) x = 0.25f * float(std::sin(phase += 2 * 3.14159265358979 * 1000 / 48000));
+            for (int a = 0; a < 9600; a += 256) {
+                const int n = std::min(256, 9600 - a);
+                const float* ins[2] = {in.data() + a, in.data() + a};
+                h->process(ins, l.data() + a, r.data() + a, n);
+            }
+            return peak(l, 4800);
+        };
+        set(14, 2.0f / 34.0f);   // Mod1: to Volume, over all its range
+        set(15, 0.0f);
+        set(16, 1.0f);
+        check(reads(14) == "02 Volume", "Mod1's destination reads [" + reads(14) + "]");
+        const int vol = slot_id(0, 1);
+        const float host_vol = p.v[size_t(vol)].load();
+        const uint8_t ch = 0;   // the host's channel 1: the unit's control channel is 7
+        struct Source {
+            int n;
+            std::vector<uint8_t> lo, hi;
+        };
+        const std::vector<Source> sources = {{1, {0xB0, 4, 0}, {0xB0, 4, 127}},   {2, {0xB0, 71, 0}, {0xB0, 71, 127}},
+                                             {3, {0xE0, 0, 0}, {0xE0, 127, 127}}, {4, {0xD0, 0}, {0xD0, 127}},
+                                             {4, {0xA0, 60, 0}, {0xA0, 60, 127}}, {5, {0x90, 60, 1}, {0x90, 60, 127}},
+                                             {8, {0xB0, 1, 0}, {0xB0, 1, 127}}};
+        int offered = 0;
+        for (const Source& s : sources) {
+            set(13, float(s.n) / 8.0f);
+            auto play = [&](std::vector<uint8_t> b) {
+                b[0] = uint8_t(b[0] | ch);
+                h->midi(b.data(), int(b.size()), 0);
+                run_audio(*h, 0.8);
+                h->refresh_panel();
+                const kit::PanelState ps = h->panel();
+                offered += size_t(vol) < ps.adopt.size() && !std::isnan(ps.adopt[size_t(vol)]) && std::fabs(ps.adopt[size_t(vol)] - host_vol) > 1e-4f;
+                return level();
+            };
+            play(s.hi);   // (the OS moves a parameter when its source moves, so not by the source's first 0)
+            const float lo = play(s.lo), hi = play(s.hi), back = play(s.lo);
+            check(hi > 0.05f && lo < 0.1f * hi && back < 0.1f * hi, "[" + reads(13) + "] moves Volume: the output " + std::to_string(lo) + " at its least, " +
+                                                                       std::to_string(hi) + " at its most, " + std::to_string(back) + " back");
+        }
+        check(offered == 0 && p.v[size_t(vol)].load() == host_vol, "the moved Volume is not offered to the host (" + std::to_string(offered) + " times; the host holds " + std::to_string(host_vol) + ")");
+        // what the editor shows of it (Readouts::motion): the value now, and the routing's range as the OS plays it, here
+        // the mod wheel on Mid1 Fc (a wide field) and Volume by turns, over parts of the range and turned round
+        {
+            auto motion = [&](int k) {
+                h->refresh_readouts();
+                const auto r = h->readouts();
+                return size_t(slot_id(0, k)) < r.motion.size() ? r.motion[size_t(slot_id(0, k))] : kit::Readouts::Motion{};
+            };
+            auto wheel = [&](int v) { send({0xB0, 1, uint8_t(v)}), run_audio(*h, 0.7); };   // the OS glides there, 0.4 s end to end
+            const dp4::Catalog::Algorithm* al = nullptr;
+            std::string err;
+            const std::vector<uint8_t> os = roms.bytes(0), data = roms.bytes(1);
+            dp4::PageReader pr(os.data(), data.data());
+            dp4::Catalog cat;
+            const std::string st0 = t.boot(roms, "", &err)->state();
+            cat.build(pr, reinterpret_cast<const uint8_t*>(st0.data()));
+            for (int a = 0; a < 62 && !al; a++)
+                if (const auto* x = cat.algorithm(a); x && std::string(x->name).find("Parametric") != std::string::npos) al = x;
+            for (int k = 0; al && k < al->modulation - 1; k++) {
+                const auto& f = al->field[k + 1];
+                // a step, or on the finely stepped frequencies 1.2 % (the OS stops at 100 Hz, and rounds)
+                const float step = std::max(1.0f / float(f.max - f.min), 0.012f);
+                set(14, float(k + 1) / 34.0f);
+                bool ok = true;
+                std::string seen;
+                const int ranges[3][2] = {{0, 127}, {32, 96}, {100, 20}};
+                for (auto& e : ranges) {
+                    set(15, float(e[0]) / 127.0f), set(16, float(e[1]) / 127.0f);
+                    run_audio(*h, 0.6);
+                    wheel(127), wheel(0);
+                    const auto lo = motion(k);
+                    wheel(127);
+                    const auto hi = motion(k);
+                    ok = ok && lo.by == "Mod1" && std::fabs(lo.now - lo.lo) <= 1.01f * step && std::fabs(hi.now - hi.hi) <= 1.01f * step && lo.text != hi.text;
+                    char b[160];
+                    std::snprintf(b, sizeof b, " %d-%d: %.3f/%.3f to %.3f/%.3f [%s] to [%s];", e[0], e[1], double(lo.now), double(lo.lo), double(hi.now),
+                                  double(hi.hi), lo.text.c_str(), hi.text.c_str());
+                    seen += b;
+                }
+                check(ok, std::string(f.label) + " as moved / as drawn," + seen);
+            }
+            check(al != nullptr, "the Parametric EQ is in the catalog");
+            set(14, 2.0f / 34.0f), set(15, 0.0f), set(16, 1.0f);
+            run_audio(*h, 0.6);
+            check(motion(1).by == "Mod1" && motion(2).by.empty(), "only the destination is marked: Volume [" + motion(1).note + "]");
+        }
+        const std::string cfg = reads(0), was = h->readouts().param[PPresetA];
+        send({0xC0, 60});
+        send({0xC4, 5});
+        run_audio(*h, 4.0);
+        h->refresh_readouts();
+        check(h->readouts().param[PPresetA] == was && h->readouts().param[PConfig].compare(0, 2, "43") == 0,
+              "program changes from the host are not passed on: still [" + h->readouts().param[PConfig] + "] [" + h->readouts().param[PPresetA] + "]");
+        // a controller step every 256 samples (5 ms) and, on top, bursts of 40 at once; Mid1 Gain set meanwhile
+        const std::string gain0 = reads(5);
+        p.v[size_t(slot_id(0, 5))].store(1.0f);
+        double took = -1;
+        for (int k = 0; k < 400; k++) {
+            for (int j = 0; j < (k % 50 ? 1 : 40); j++) send({0xB0, 1, uint8_t((k + j) & 127)});
+            if (k == 20) h->sync();
+            run_audio(*h, 256.0 / 48000);
+            if (k > 20 && took < 0 && reads(5) != gain0) took = (k - 20) * 256.0 / 48000;
+        }
+        send({0xB0, 1, 127});
+        run_audio(*h, 1.0);
+        const float end = level();
+        check(took > 0 && took < 1.5 && reads(1) == "99" && end > 0.05f, "a parameter set during a dense controller stream reads [" + reads(5) + "] (was [" + gain0 +
+                                                                         "]) after " + std::to_string(took) + " s; the stream's last value stands: Volume [" + reads(1) + "]");
+        set(13, 0.0f);
+        run_audio(*h, 1.0);
+        check(reads(13) == "Off" && h->readouts().status.empty(), "Mod1's source off: [" + reads(13) + "], status [" + h->readouts().status + "]");
     }
 
     std::printf(fails ? "\n%d FAILED\n" : "\nall passed\n", fails);

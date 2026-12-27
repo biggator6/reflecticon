@@ -5,6 +5,9 @@
 // apart, with audio running, then lets 1.5 s pass and adopts what the panel set. `wait=3` plays 3 s more first; `bpm=120` plays as
 // a host at that tempo (for the Sync menus, e.g. delayASync=6). `preset=3` applies the machine's third preset
 // (1-based, after the other settings) and lists them all. `page=1` shows the editor's second page.
+// `cc=1:64` sends a MIDI controller (number:value, channel 1) before the shot, for the modulation; again for more.
+// `click=300:180` clicks the button at that point of the easy controls' window (at scale 1) before the shot; again for more.
+// `open=300:230` opens the list at that point and saves its menu as OUT.png-menu.png.
 // `level=1` plays the test tone (left input) at full scale instead of 0.1, for the meters. `then`: the
 // settings after it are set once those before are in and the machine has run (a sync after the memory
 // load that would turn it off).
@@ -58,6 +61,7 @@ int main(int argc, char** argv) {
     proc->setPlayConfigDetails(2, 2, 48000, 512);
     proc->prepareToPlay(48000, 512);
     juce::StringArray presses;
+    juce::MidiBuffer ccs;   // `cc=1:64`
     FixedTempo tempo;
     double wait = 0;   // `wait=3`: seconds more of audio before the snapshot
     int preset = 0;    // `preset=3`: 1-based
@@ -70,6 +74,8 @@ int main(int argc, char** argv) {
     proc->setPlayHead(&tempo);
     std::unique_ptr<CallsBack> callsBack;
     bool momentary = false;
+    juce::Point<int> open{-1, -1};          // `open=300:230`
+    std::vector<juce::Point<int>> clicks;   // `click=300:180`
     // the first argument is the shot's file, or `fit`
     juce::StringArray later;   // after `then`
     bool then = false;
@@ -99,6 +105,22 @@ int main(int argc, char** argv) {
         }
         if (a.startsWith("level=")) {   // the test tone's peak (1 = full scale; left input only)
             level = a.fromFirstOccurrenceOf("=", false, false).getFloatValue();
+            continue;
+        }
+        if (a.startsWith("open=")) {
+            const auto v = a.fromFirstOccurrenceOf("=", false, false);
+            open = {v.upToFirstOccurrenceOf(":", false, false).getIntValue(), v.fromFirstOccurrenceOf(":", false, false).getIntValue()};
+            continue;
+        }
+        if (a.startsWith("click=")) {
+            const auto v = a.fromFirstOccurrenceOf("=", false, false);
+            clicks.push_back({v.upToFirstOccurrenceOf(":", false, false).getIntValue(), v.fromFirstOccurrenceOf(":", false, false).getIntValue()});
+            continue;
+        }
+        if (a.startsWith("cc=")) {
+            const auto v = a.fromFirstOccurrenceOf("=", false, false);
+            ccs.addEvent(juce::MidiMessage::controllerEvent(1, v.upToFirstOccurrenceOf(":", false, false).getIntValue(),
+                                                            v.fromFirstOccurrenceOf(":", false, false).getIntValue()), 0);
             continue;
         }
         if (a.startsWith("wait=")) {
@@ -191,6 +213,12 @@ int main(int argc, char** argv) {
         proc->host().sync();
         run(0.1);
     }
+    if (!ccs.isEmpty()) {
+        midi = ccs;
+        proc->processBlock(buf, midi);
+        midi.clear();
+        run(0.3);
+    }
     proc->host().refresh_panel();
     proc->adoptPanelSettings();   // as the plugin's timer does: the sliders follow what the unit holds
     proc->host().sync();
@@ -267,6 +295,19 @@ int main(int argc, char** argv) {
     }
     std::unique_ptr<juce::AudioProcessorEditor> ed(proc->createEditor());
     ed->setVisible(true);
+    for (auto at : clicks) {
+        auto* c = ed->getComponentAt(at);
+        auto* b = dynamic_cast<juce::Button*>(c);
+        std::printf("  click %d,%d: %s\n", at.x, at.y, b ? (b->getButtonText() + " " + b->getTitle()).toRawUTF8() : "no button there");
+        if (b && b->isEnabled()) {
+            if (b->getClickingTogglesState()) b->setToggleState(!b->getToggleState(), juce::sendNotificationSync);
+            else if (b->onClick) b->onClick();
+        }
+        run(0.5);
+        proc->host().refresh_readouts();
+        juce::Thread::sleep(60);
+        juce::Timer::callPendingTimersSynchronously();
+    }
     if (const char* sc = std::getenv("KIT_SHOT_SCALE"))   // the window resized by the user
         ed->setSize(int(ed->getWidth() * std::atof(sc)), int(ed->getHeight() * std::atof(sc)));
     auto img = ed->createComponentSnapshot(ed->getLocalBounds(), true, 2.0f);
@@ -275,6 +316,25 @@ int main(int argc, char** argv) {
     {
         juce::FileOutputStream os(out);
         juce::PNGImageFormat().writeImageToStream(img, os);
+    }
+    if (open.x >= 0) {
+        auto* c = ed->getComponentAt(open);
+        juce::ComboBox* box = nullptr;
+        for (; c && !box; c = c->getParentComponent()) box = dynamic_cast<juce::ComboBox*>(c);
+        std::printf("  open %d,%d: %s\n", open.x, open.y, box ? box->getText().toRawUTF8() : "no list there");
+        if (box) {
+            auto& desk = juce::Desktop::getInstance();
+            ed->addToDesktop(0);   // the menu's window belongs to it
+            const int had = desk.getNumComponents();
+            box->showPopup();
+            if (desk.getNumComponents() > had) {
+                auto* menu = desk.getComponent(desk.getNumComponents() - 1);
+                juce::FileOutputStream os(juce::File(out.getFullPathName() + "-menu.png"));
+                os.setPosition(0), os.truncate();
+                juce::PNGImageFormat().writeImageToStream(menu->createComponentSnapshot(menu->getLocalBounds(), true, 1.5f), os);
+            }
+            juce::PopupMenu::dismissAllActiveMenus();
+        }
     }
     auto before = proc->host().readouts();
     std::printf("%s, latency %d, status: %s\n  panel [%s]\n", out.getFullPathName().toRawUTF8(), proc->getLatencySamples(),

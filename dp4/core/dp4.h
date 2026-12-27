@@ -138,6 +138,7 @@ public:
 	void midi_in(const uint8_t *bytes, size_t n);           // queued on the SCI, 320 us per byte
 	void midi_in(std::initializer_list<uint8_t> bytes) { midi_in(bytes.begin(), bytes.size()); }
 	void midi_in(const std::vector<uint8_t> &bytes) { midi_in(bytes.data(), bytes.size()); }
+	bool midi_idle() const;                                 // every byte of it received by the CPU
 	void key(int raw_code, bool down);                      // raw panel code 0-15 (panel.h)
 	void knob(int steps);                                   // data knob detents, + or -
 	const Panel &panel() const { return panel_; }

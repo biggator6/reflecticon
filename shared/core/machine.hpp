@@ -295,6 +295,7 @@ struct Readouts {
         std::vector<float> values;        // or, as long as names, the plain value each name stands for (a Float
                                           // slot whose range the setting maps onto: soft parameters)
         std::optional<std::string> section;   // the sub-heading over it now, in place of Param::section
+        std::string short_name;   // its name under that heading, where the heading says the rest (Units::deck's side)
         bool meter = false;   // a value the unit measures (a compressor's gain change): its readout alone, no control
         Columns columns;      // its menu's columns: a heading per name, or empty
         // a listed time (Param::sync_listed): each plain value it takes now and the real ms (Hz) that gives,
@@ -313,10 +314,21 @@ struct Readouts {
     // Optional, per parameter: the highest value a synced time takes now where Choice::top does not say it (a limit
     // of the unit's own that leaves the control its whole range: the DN780's predelay by room size); -1: none.
     std::vector<float> sync_top;
+    // Optional, per parameter in table order: a value the unit moves by itself now, from a modulation source, while the
+    // parameter keeps the value set. The editor marks the row with what moves it, and draws on its control the range
+    // it is moved over and where it is; its readout is the moved value's.
+    struct Motion {
+        std::string by;     // the mark ("Mod1"), or "": nothing moves it
+        std::string note;   // the tooltip: what moves it, and over what range
+        float now = 0, lo = 0, hi = 0;   // plain values: where it is, and the ends of its range (either way round)
+        std::string text;   // the machine's text for `now`
+    };
+    std::vector<Motion> motion;
     // Info::units: how the processors are joined now, as shared/core/routing.hpp reads it ("In:A>B:Out"), or "" (no
     // drawing); per Units::Unit, what its card says where its program's list is not shown ("joined to C"), or "".
     std::string routing;
     std::vector<std::string> unit_notes;
+    std::vector<std::string> unit_programs;   // per Units::Unit, what it runs now (Units::deck: on its tab), or ""
 };
 
 class Machine {
@@ -446,8 +458,18 @@ struct Info {
             std::string runs, bypass, solo;   // parameter ids: its program (a list), its Bypass and Solo (Bools)
             int page = -1;                    // the page (Info::pages index) its label shows; pages whose label starts
                                               // with its label are its own (its card is marked while one shows)
+            std::string header;               // deck: a parameter of its page shown in the page's heading (a Choice), or ""
         };
         std::vector<Unit> units;
+        // The other layout of the easy controls, once a machine runs: the presets at the top; the strip (its first
+        // line's rows and the routing fields a line each, the routing drawn beside them); a tab per processor (what it
+        // runs, its program's list, Bypass and Solo) and one for each page of no processor, in place of the page
+        // buttons; and the page under its tab: its rows in deck_columns columns, name and value over the control,
+        // and the rows whose section (Readouts::Choice::section) is in `side` in boxes at its right, a section to a
+        // box, two short rows of it (a range) side by side. The window keeps one size, deck_rows rows deep.
+        bool deck = false;
+        int deck_columns = 3, deck_rows = 8;
+        std::vector<std::string> side;
     };
     Units units;
 };

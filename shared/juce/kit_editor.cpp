@@ -7,6 +7,8 @@ namespace kit {
 namespace {
 const juce::Colour kBg{0xff1d1f22}, kBox{0xff25282c}, kText{0xffe6e6e6}, kDim{0xff7a7d82},
     kAccent{0xffd9a441}, kRed{0xfff0604d};   // kRed: a readout out of the machine's reach
+const juce::Colour kMotion{0xff5cc8d6};   // a value a modulation source moves (Readouts::motion)
+constexpr int kMotionTagW = 52;
 constexpr int kW = 560, kRowH = 30, kPad = 16, kNameW = 150, kReadW = 130;
 // grouped controls: boxes kBoxW wide, kGap apart; the shared controls in columns as wide below
 constexpr int kBoxW = 520, kGap = 16, kBoxHead = 28, kBoxFoot = 8, kBoxNameW = 104, kBoxInset = 10, kSubH = 18;
@@ -26,6 +28,11 @@ constexpr int kPagesH = 30, kPageW = 120;   // the page buttons (Info::pages)
 constexpr int kMaxEditorH = 900, kBoxW3 = 482;
 // Info::units, the strip: its inset, the gap between its lines, a card's height, the routing drawing's width
 constexpr int kStripInset = 6, kStripGap = 4, kCardH = 38, kRoutingW = 220, kRestPerLine = 3;
+
+// Info::units.deck: the window's width, the strip's height, a tab's and the I/O tab's width, the page's heading, a row
+// (its name and value over its control), the side's width
+constexpr int kDeckW = 1120, kDeckStripH = 112, kTabH = 68, kTabGap = 6, kPageTabW = 64, kDeckHead = 40, kCellH = 46, kCellTop = 20,
+              kSideW = 296, kDeckGap = 22, kSideHead = 26;
 
 // The arrow keys: beside a list of at least kStepItems (shorter lists are quick to open), kStepW
 // wide each
@@ -270,9 +277,46 @@ void placeIn(juce::Label& name, juce::Label& readout, juce::Component& control, 
 // first page; a note where its program's list is not shown; its Bypass and Solo, the parameters' own switches) and
 // the routing drawn
 struct Editor::Strip : juce::Component {
+    // Units::deck: a tab, the whole of it a button; the switches and the program's list lie on it
+    struct Tab : juce::Button {
+        juce::String tag, runs, note;   // its letter (or the page's name), what it runs, a dim second line
+        bool shown = false, silent = false, moved = false;
+        int textRight = 0;   // the room its switches leave the name
+        Tab() : juce::Button("tab") { setWantsKeyboardFocus(false); }
+        void paintButton(juce::Graphics& g, bool over, bool) override {
+            auto r = getLocalBounds().toFloat();
+            const bool plain = runs.isEmpty() && note.isEmpty();
+            juce::Path p;   // open at the foot where its page joins it
+            p.addRoundedRectangle(r.getX() + 0.5f, r.getY() + 0.5f, r.getWidth() - 1, r.getHeight() + (shown ? 6.0f : -7.0f), 6.0f);
+            g.setColour(shown ? kBox : juce::Colour(over && isEnabled() ? 0xff2c2f34 : 0xff212427));
+            g.fillPath(p);
+            g.setColour(shown ? kRule.brighter(0.15f) : kRule);
+            g.strokePath(p, juce::PathStrokeType(1.0f));
+            if (shown) g.setColour(kAccent), g.fillRoundedRectangle(r.getX() + 6, r.getY(), r.getWidth() - 12, 3, 1.5f);
+            const float a = !isEnabled() ? 0.4f : silent ? 0.5f : 1.0f;
+            g.setFont(juce::FontOptions(plain ? 15.0f : 20.0f, juce::Font::bold));
+            g.setColour((shown ? kAccent : kText).withMultipliedAlpha(a));
+            if (plain) {
+                g.drawText(tag, getLocalBounds().withTrimmedBottom(shown ? 0 : 6), juce::Justification::centred);
+                return;
+            }
+            g.drawText(tag, juce::Rectangle<int>(10, 7, 18, 24), juce::Justification::centredLeft);
+            if (moved) {   // a modulation source moves something of its
+                g.setColour(kMotion.withMultipliedAlpha(a));
+                g.fillEllipse(24, 9, 6, 6);
+            }
+            g.setColour(kText.withMultipliedAlpha(a));
+            g.setFont(juce::FontOptions(15.0f, juce::Font::bold));
+            g.drawFittedText(runs, juce::Rectangle<int>(33, 7, textRight - 33, 24), juce::Justification::centredLeft, 1, 0.75f);
+            g.setColour(kText.withMultipliedAlpha(0.6f * a));
+            g.setFont(juce::FontOptions(13.0f));
+            g.drawFittedText(note, juce::Rectangle<int>(11, 34, getWidth() - 20, 24), juce::Justification::centredLeft, 1);
+        }
+    };
     struct Card {
         juce::TextButton label, bypass{"Bypass"}, solo{"Solo"};
         juce::Label note;
+        Tab tab;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> ba, sa;
         juce::RangedAudioParameter *bypassP = nullptr, *soloP = nullptr;
         int bypassRow = -1, soloRow = -1, runsRow = -1;
@@ -280,13 +324,15 @@ struct Editor::Strip : juce::Component {
         juce::Rectangle<int> box;   // in the strip
     };
     std::vector<std::unique_ptr<Card>> cards;
+    std::vector<std::pair<int, std::unique_ptr<Tab>>> pageTabs;   // the pages of no processor
+    bool deck = false;                         // laid out as Units::deck
     std::string line;                          // Readouts::routing drawn
     std::vector<kit::routing::Lane> lanes;
     juce::Rectangle<int> drawing;              // in the strip
     int marked = -1;
     std::vector<bool> silent;
     void paint(juce::Graphics& g) override {
-        for (size_t k = 0; k < cards.size(); k++) {
+        for (size_t k = 0; !deck && k < cards.size(); k++) {
             const auto r = cards[k]->box.toFloat();
             g.setColour(juce::Colour(0xff2c2f34));
             g.fillRoundedRectangle(r, 5.0f);
@@ -458,7 +504,11 @@ void StepCombo::showPopup() {
         const float scale = juce::Component::getApproximateScaleFactorForComponent(this);
         arrange(juce::roundToInt(float(d->userArea.getWidth()) / scale), juce::roundToInt(float(d->userArea.getHeight()) / scale));
     }
+    // JUCE ticks the selected item, in a copy of the menu it makes at once
+    const bool lend = getSelectedId() == 0 && ticked != 0;
+    if (lend) setSelectedId(ticked, juce::dontSendNotification);
     juce::ComboBox::showPopup();
+    if (lend) setSelectedId(0, juce::dontSendNotification);
 }
 
 void ListLook::preparePopupMenuWindow(juce::Component& window) {
@@ -475,6 +525,13 @@ juce::PopupMenu::Options ListLook::getOptionsForComboBoxPopupMenu(juce::ComboBox
     if (auto* list = dynamic_cast<StepCombo*>(&box); list && list->menuRow() > 0)
         o = o.withStandardItemHeight(list->menuRow()).withItemThatMustBeVisible(0);
     return o;
+}
+
+void ListLook::drawPopupMenuItem(juce::Graphics& g, const juce::Rectangle<int>& area, bool separator, bool active, bool highlighted,
+                                 bool ticked, bool subMenu, const juce::String& text, const juce::String& shortcut,
+                                 const juce::Drawable* icon, const juce::Colour* colour) {
+    LookAndFeel_V4::drawPopupMenuItem(g, area, separator, active, highlighted, ticked, subMenu, text, shortcut, icon,
+                                      ticked && !colour ? &kAccent : colour);
 }
 
 void ListLook::getIdealPopupMenuSectionHeaderSizeWithOptions(const juce::String& text, int standardMenuItemHeight, int& idealWidth,
@@ -518,6 +575,18 @@ void StepButton::paintButton(juce::Graphics& g, bool over, bool down) {
     auto arrow = list_.findColour(juce::ComboBox::arrowColourId);
     g.setColour(isEnabled() ? arrow : arrow.withMultipliedAlpha(0.3f));
     g.strokePath(p, juce::PathStrokeType(2.0f));
+}
+
+void Editor::MotionMark::paint(juce::Graphics& g) {
+    if (!slider) return;
+    auto x = [&](float v) { return float(slider->getPositionOfValue(std::clamp(double(v), slider->getMinimum(), slider->getMaximum()))); };
+    const float cy = float(getHeight()) * 0.5f, a = std::min(x(lo), x(hi)), b = std::max(x(lo), x(hi));
+    g.setColour(kMotion.withAlpha(0.75f));
+    g.fillRoundedRectangle(a - 1, cy + 8, b - a + 2, 2, 1);
+    g.setColour(kBox);   // an edge, so the marker stands off the slider's own thumb
+    g.fillRoundedRectangle(x(now) - 3.5f, cy - 9, 7, 20, 3);
+    g.setColour(kMotion);
+    g.fillRoundedRectangle(x(now) - 2, cy - 8, 4, 18, 2);
 }
 
 Editor::Editor(Processor& p) : AudioProcessorEditor(p), proc_(p) {
@@ -614,6 +683,17 @@ Editor::Editor(Processor& p) : AudioProcessorEditor(p), proc_(p) {
                                       "the control's steps and range allow; a note out of its reach shows red. Free: the control sets it.");
             addAndMakeVisible(*r->sync);
         }
+        r->motionTag.setColour(juce::Label::textColourId, kMotion);
+        r->motionTag.setJustificationType(juce::Justification::centredRight);
+        r->motionTag.setFont(juce::FontOptions(12.0f, juce::Font::bold));
+        r->motionTag.setBorderSize(juce::BorderSize<int>(0));
+        r->motionTag.setMinimumHorizontalScale(0.8f);
+        addChildComponent(r->motionTag);
+        if (r->slider) {
+            r->motionMark = std::make_unique<MotionMark>();
+            r->motionMark->slider = r->slider.get();
+            addChildComponent(*r->motionMark);
+        }
         r->name.setTooltip(prm.help);
         if (auto* tc = dynamic_cast<juce::SettableTooltipClient*>(r->control())) tc->setTooltip(prm.help);
         rows_.push_back(std::move(r));
@@ -690,10 +770,24 @@ Editor::Editor(Processor& p) : AudioProcessorEditor(p), proc_(p) {
                 (b == &c->bypass ? c->ba : c->sa) = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(proc_.params, prm.id, *b);
                 (b == &c->bypass ? c->bypassP : c->soloP) = dynamic_cast<juce::RangedAudioParameter*>(proc_.params.getParameter(prm.id));
             }
+            c->tab.tag = c->tag;
+            c->tab.setTitle(juce::String(u.label));
+            c->tab.setTooltip("Show " + juce::String(u.label) + "'s controls");
+            c->tab.onClick = c->label.onClick;
+            strip_->addChildComponent(c->tab);   // under its switches
             for (juce::Component* b : {static_cast<juce::Component*>(&c->label), static_cast<juce::Component*>(&c->bypass),
                                        static_cast<juce::Component*>(&c->solo), static_cast<juce::Component*>(&c->note)})
                 strip_->addAndMakeVisible(*b);
             strip_->cards.push_back(std::move(c));
+        }
+        for (size_t k = 0; units.deck && k < info.pages.size(); k++) {
+            if (std::any_of(units.units.begin(), units.units.end(), [&](const Info::Units::Unit& u) { return u.page == int(k); })) continue;
+            auto t = std::make_unique<Strip::Tab>();
+            t->tag = juce::String(info.pages[k].label);
+            t->setTitle(t->tag);
+            t->onClick = [this, k] { setPage(int(k)); };
+            strip_->addChildComponent(*t);
+            strip_->pageTabs.push_back({int(k), std::move(t)});
         }
         addChildComponent(*strip_);
         strip_->toBack();
@@ -769,6 +863,8 @@ void Editor::showRows() {
         r->control()->setVisible(show && !r->meter);
         if (r->named) (r->useNamed ? (juce::Component*)r->slider.get() : r->named.get())->setVisible(false);
         if (r->sync) r->sync->setVisible(show && !proc_.hardwareMode() && !r->syncGone);
+        r->motionTag.setVisible(show && r->moved && !proc_.hardwareMode());
+        if (r->motionMark) r->motionMark->setVisible(show && r->moved && !r->useNamed && !r->meter && !proc_.hardwareMode());
         if (r->prev) {
             const bool steps = show && !r->meter && r->steps && r->list() && !proc_.hardwareMode();
             r->prev->setVisible(steps);
@@ -786,7 +882,7 @@ void Editor::showRows() {
     }
     const bool hideEmpty = proc_.info().hide_unused;
     for (size_t k = 0; k < pageButtons_.size(); k++)
-        pageButtons_[k]->setVisible(!proc_.hardwareMode() && pagesShown() && (!hideEmpty || pageHasRows(int(k))));
+        pageButtons_[k]->setVisible(!proc_.hardwareMode() && !deckShown() && pagesShown() && (!hideEmpty || pageHasRows(int(k))));
 }
 
 void Editor::setPage(int page) {
@@ -807,6 +903,9 @@ void Editor::layoutSize() {
         const int w = int(std::lround(L.width * panelScale(L))), h = int(std::lround(L.height * panelScale(L)));
         nativeW_ = w;
         nativeH_ = h + kBarTop + (hardwareTwoRows() ? kBarH + 8 : 0) + kBarH + 4 + 20 + 8;
+    } else if (deckShown()) {
+        nativeW_ = kDeckW;
+        nativeH_ = kPad + 30 + 12 + kDeckStripH + 12 + kTabH + kDeckHead + deckRowsH() + 12 + 6 + 20 + 8;
     } else {
         const int g = int(groups_.size());
         nativeW_ = g ? 2 * kPad + columns() * boxW() + (columns() - 1) * kGap : kW;
@@ -948,9 +1047,40 @@ void Editor::updateStrip(const Readouts& r) {
         const bool list = c.runsRow >= 0 && !rows_[size_t(c.runsRow)]->hidden;
         if (c.note.getText() != note) c.note.setText(note, juce::dontSendNotification);
         c.note.setVisible(!list && note.isNotEmpty());
+        const std::string runs = k < r.unit_programs.size() ? r.unit_programs[k] : std::string();
+        const int own = k < proc_.info().units.units.size() ? proc_.info().units.units[k].page : -1;
+        bool moved = false;   // a modulation source moves something of its page's
+        for (auto& row : rows_) moved = moved || (row->moved && row->group >= 0 && groupPage_[size_t(row->group)] == own);
+        auto& t = c.tab;
+        // on a tab the program's name is above: the second line only says where it comes from
+        juce::String second = list ? juce::String() : runs.empty() ? note : juce::String("from the configuration");
+        if (!list && !runs.empty())   // a program of several units is chosen on the first of them
+            for (size_t j = k; j-- > 0;)
+                if (const int rr = strip_->cards[j]->runsRow; rr >= 0 && !rows_[size_t(rr)]->hidden) {
+                    second = "set with " + juce::String(proc_.info().units.units[j].label);
+                    break;
+                }
+        const bool enabled = own >= 0 && pageHasRows(own), shown = own == proc_.editorPage;
+        if (t.runs != juce::String(runs) || t.note != second || t.moved != moved || t.silent != silent[k] || t.shown != shown || t.isEnabled() != enabled) {
+            t.runs = juce::String(runs), t.note = second, t.moved = moved, t.silent = silent[k], t.shown = shown;
+            t.setEnabled(enabled);
+            t.setTooltip("Show " + juce::String(proc_.info().units.units[k].label) + "'s controls" + (moved ? " (the dot: modulation is moving one of them)" : ""));
+            t.repaint();
+            if (strip_->deck) repaint(deckBody_.withHeight(kDeckHead).transformedBy(juce::AffineTransform::scale(float(getWidth()) / float(std::max(1, nativeW_)))));
+        }
+        if (shown) deckTitle_ = juce::String(proc_.info().units.units[k].label) + (runs.empty() ? juce::String() : juce::String(juce::CharPointer_UTF8("  \xc2\xb7  ")) + juce::String(runs));
+        if (strip_->deck) {
+            c.note.setVisible(false);
+            continue;
+        }
         // its label opens its page only while that page has a button (a unit joined to another has none)
         const int pg = k < proc_.info().units.units.size() ? proc_.info().units.units[k].page : -1;
         c.label.setEnabled(pg >= 0 && size_t(pg) < pageButtons_.size() && pageButtons_[size_t(pg)]->isVisible());
+    }
+    for (auto& [page, t] : strip_->pageTabs) {
+        const bool shown = page == proc_.editorPage;
+        if (shown) deckTitle_ = t->tag;
+        if (t->shown != shown) t->shown = shown, t->repaint();
     }
     int marked = -1;   // the processor whose page shows
     const auto& info = proc_.info();
@@ -1207,6 +1337,242 @@ Editor::~Editor() {
     setLookAndFeel(nullptr);
 }
 
+// ---- Info::units.deck ----
+
+int Editor::sideOf(const Row& r) const {
+    const auto& side = proc_.info().units.side;
+    for (size_t k = 0; k < side.size(); k++)
+        if (r.section == juce::String(side[k])) return int(k);
+    return -1;
+}
+
+Editor::Row* Editor::deckHeader() const {
+    const auto& info = proc_.info();
+    for (auto& u : info.units.units)
+        if (u.page == proc_.editorPage && !u.header.empty())
+            for (size_t i = 0; i < info.params.size(); i++)
+                if (info.params[i].id == u.header) return rowShown(*rows_[i]) ? rows_[i].get() : nullptr;
+    return nullptr;
+}
+
+// Down the columns in the rows' order. Rows with sections take a column a section; the rest break where the tallest
+// column is shortest, and of those breaks where the fewest runs of one thing ("Mid1 Fc", "Mid1 Gain") are split.
+std::vector<std::vector<Editor::Row*>> Editor::deckColumns() const {
+    const size_t cols = size_t(std::max(1, proc_.info().units.deck_columns));
+    std::vector<Row*> rows;
+    const Row* head = deckHeader();
+    for (int g : shownGroups())
+        for (auto* r : boxRows(g))
+            if (r != head && sideOf(*r) < 0) rows.push_back(r);
+    std::vector<std::vector<Row*>> out(cols);
+    const size_t n = rows.size();
+    if (std::any_of(rows.begin(), rows.end(), [](Row* r) { return r->section.isNotEmpty(); })) {
+        std::stable_partition(rows.begin(), rows.end(), [](Row* r) { return r->section.isNotEmpty(); });   // the rest last
+        size_t c = 0;
+        for (size_t k = 0; k < n; k++) {
+            if (k && rows[k]->section != rows[k - 1]->section && c + 1 < cols) c++;
+            out[c].push_back(rows[k]);
+        }
+        return out;
+    }
+    auto stem = [](Row* r) { return r->name.getText().upToFirstOccurrenceOf(" ", false, false); };
+    // each column up to `most` rows (the window's), so a page is as deep as it must be and its runs whole where they can
+    const size_t most = std::max((n + cols - 1) / cols, size_t(1));
+    std::vector<size_t> at{0};
+    for (size_t c = 0; c + 1 < cols; c++) {
+        const size_t left = cols - 1 - c, from = at.back();
+        const size_t deep = std::max(most, size_t(std::max(1, proc_.info().units.deck_rows)));
+        size_t cut = std::min(n, from + most);
+        auto whole = [&](size_t k) { return k >= n || k == 0 || stem(rows[k]) != stem(rows[k - 1]); };
+        for (size_t d = 0; d <= 2 && !whole(cut); d++) {
+            const size_t up = std::min(n, from + most) + d, down = std::min(n, from + most) - std::min(d, std::min(n, from + most) - from);
+            if (up <= n && up - from <= deep && whole(up)) cut = up;
+            else if (down > from && n - down <= left * deep && whole(down)) cut = down;
+        }
+        at.push_back(cut);
+    }
+    at.push_back(n);
+    for (size_t c = 0; c < cols; c++) out[c].assign(rows.begin() + long(at[c]), rows.begin() + long(at[c + 1]));
+    return out;
+}
+
+int Editor::deckRowsH() const {
+    int most = proc_.info().units.deck_rows * kCellH;
+    for (auto& col : deckColumns()) most = std::max(most, int(col.size()) * kCellH + (!col.empty() && col[0]->section.isNotEmpty() ? kSideHead : 0));
+    return most;
+}
+
+void Editor::layoutDeck() {
+    auto b = juce::Rectangle<int>(nativeW_, nativeH_).reduced(kPad, 0).withTrimmedTop(kPad).withTrimmedBottom(8);
+    title_.setFont(juce::FontOptions(kTitle, juce::Font::bold));
+    boxes_.clear();
+    subheads_.clear();
+    deckSides_.clear();
+    auto top = b.removeFromTop(30);
+    title_.setBounds(top.removeFromLeft(titleW(kTitle)));
+    top.removeFromLeft(16);
+    if (panelView_) modeButton_.setBounds(top.removeFromRight(130).reduced(0, 1)), top.removeFromRight(16);
+    placePresets(top.reduced(0, 1));
+    b.removeFromTop(12);
+
+    // the strip: the first line's rows and the routing a line each, the drawing at the right
+    stripBox_ = b.removeFromTop(kDeckStripH);
+    b.removeFromTop(12);
+    auto tabs = b.removeFromTop(kTabH);
+    const auto whole = stripBox_.getUnion(tabs).withTrimmedBottom(-1);   // a point over the page's outline
+    strip_->deck = true;
+    strip_->setBounds(whole);
+    const auto at = whole.getPosition();
+    std::vector<Row*> line, runs, rest;
+    stripRows(line, runs, rest);
+    auto in = stripBox_.reduced(12, 8);
+    strip_->drawing = in.removeFromRight(330).translated(-at.x, -at.y);
+    in.removeFromRight(20);
+    const int nameW = 104;
+    auto lineAt = [&](int k) { return in.withTrimmedTop(k * 32).withHeight(32); };
+    for (size_t k = 0; k < line.size(); k++) {   // the first at the top, the routing under it, the others last
+        Row& r = *line[k];
+        placeIn(r.name, r.readout, *r.control(), r.prev.get(), r.next.get(), lineAt(k == 0 ? 0 : int(k) + 1), nameW, r.list() ? 0 : 92);
+    }
+    if (!rest.empty()) {
+        auto l = lineAt(1);
+        for (size_t k = 0; k < rest.size(); k++) {
+            Row& r = *rest[k];
+            const int left = int(rest.size() - k);
+            auto cell = l.removeFromLeft((l.getWidth() - 10 * (left - 1)) / left);
+            l.removeFromLeft(10);
+            const int w = juce::GlyphArrangement::getStringWidthInt(r.name.getFont(), r.name.getText()) + 14;
+            placeIn(r.name, r.readout, *r.control(), r.prev.get(), r.next.get(), cell, k == 0 && rest.size() < 3 ? nameW : w, r.list() ? 0 : 70);
+        }
+    }
+
+    // the tabs
+    const int nPages = int(strip_->pageTabs.size()), n = std::max(1, int(strip_->cards.size()));
+    auto t = tabs;
+    for (int k = nPages; k-- > 0;) {
+        strip_->pageTabs[size_t(k)].second->setBounds(t.removeFromRight(kPageTabW).withTrimmedBottom(-1).translated(-at.x, -at.y));
+        t.removeFromRight(kTabGap);
+    }
+    for (int k = 0; k < n; k++) {
+        auto& c = *strip_->cards[size_t(k)];
+        auto r = t.removeFromLeft((t.getWidth() - kTabGap * (n - 1 - k)) / (n - k));
+        t.removeFromLeft(kTabGap);
+        c.box = r.translated(-at.x, -at.y);
+        c.tab.setBounds(c.box.withTrimmedBottom(-1));
+        auto inner = r.reduced(8, 7).withTrimmedBottom(2);
+        auto upper = inner.removeFromTop(24);
+        c.solo.setBounds(upper.removeFromRight(40).translated(-at.x, -at.y));
+        upper.removeFromRight(4);
+        c.bypass.setBounds(upper.removeFromRight(56).translated(-at.x, -at.y));
+        c.tab.textRight = upper.getRight() - 4 - r.getX();
+        inner.removeFromTop(3);
+        if (Row* prog = runs[size_t(k)]) prog->control()->setBounds(inner.removeFromTop(24));
+    }
+
+    // the page: its heading, its rows, the side
+    deckBody_ = b.removeFromTop(kDeckHead + deckRowsH() + 12);
+    auto body = deckBody_.reduced(14, 0);
+    auto heading = body.removeFromTop(kDeckHead);
+    if (Row* h = deckHeader()) placeIn(h->name, h->readout, *h->control(), nullptr, nullptr, heading.removeFromRight(kSideW).reduced(0, 4), 100, 0);
+    auto cell = [](Row& r, juce::Rectangle<int> c) {   // the name and the value over the control
+        c.removeFromBottom(2);
+        auto up = c.removeFromTop(kCellTop);
+        const bool value = r.readout.getText().isNotEmpty() || !r.list();
+        r.readout.setBounds(value ? up.removeFromRight(up.getWidth() * 2 / 5) : up.removeFromRight(0));
+        if (r.moved) r.motionTag.setBounds(up.removeFromRight(44));
+        r.name.setBounds(up);
+        auto l = c.reduced(3, 0);
+        if (r.sync && r.sync->isVisible()) {
+            r.sync->setBounds(l.removeFromRight(68).reduced(0, 1));
+            l.removeFromRight(4);
+        }
+        if (r.toggle) l = l.withWidth(40);
+        if (r.push) l = l.withWidth(140);
+        if (r.prev && r.prev->isVisible()) {
+            auto a = l.removeFromRight(2 * kStepW + 2).reduced(0, 1);
+            l.removeFromRight(4);
+            r.prev->setBounds(a.removeFromLeft(kStepW));
+            a.removeFromLeft(2);
+            r.next->setBounds(a);
+        }
+        r.control()->setBounds(r.slider && !r.useNamed ? l : l.reduced(0, 1));
+        if (r.motionMark) r.motionMark->setBounds(r.control()->getBounds());
+    };
+    std::vector<std::vector<Row*>> side(proc_.info().units.side.size());
+    bool any = false;
+    for (int g : shownGroups())
+        for (auto* r : boxRows(g))
+            if (const int k = sideOf(*r); k >= 0) side[size_t(k)].push_back(r), any = true;
+    auto sideArea = body.removeFromRight(kSideW);   // left blank where the page has none: the columns stay put
+    body.removeFromRight(kDeckGap);
+    const auto cols = deckColumns();
+    const bool sections = std::any_of(cols.begin(), cols.end(), [](auto& c) { return !c.empty() && c[0]->section.isNotEmpty(); });
+    const int w = (body.getWidth() - kDeckGap * (int(cols.size()) - 1)) / int(cols.size());
+    for (auto& col : cols) {
+        auto c = body.removeFromLeft(w);
+        body.removeFromLeft(kDeckGap);
+        if (sections && !col.empty() && col[0]->section.isEmpty()) c.removeFromTop(kSideHead);   // level with the others
+        for (size_t k = 0; k < col.size(); k++) {
+            if (k == 0 && col[0]->section.isNotEmpty()) subheads_.push_back({c.removeFromTop(kSideHead).withTrimmedBottom(4), col[0]->section});
+            cell(*col[k], c.removeFromTop(kCellH));
+        }
+    }
+    for (size_t k = 0; any && k < side.size(); k++) {
+        auto& rs = side[k];
+        if (rs.empty()) continue;
+        int lines = 0;   // two sliders in a row share a line
+        for (size_t j = 0; j < rs.size(); j++) lines++, j += j + 1 < rs.size() && !rs[j]->list() && !rs[j + 1]->list();
+        auto box = sideArea.removeFromTop(kSideHead + lines * kCellH + 8);
+        sideArea.removeFromTop(12);
+        deckSides_.push_back({box, rs[0]->section});
+        auto c = box.reduced(10, 0).withTrimmedTop(kSideHead);
+        for (size_t j = 0; j < rs.size(); j++) {
+            auto l = c.removeFromTop(kCellH);
+            if (j + 1 < rs.size() && !rs[j]->list() && !rs[j + 1]->list()) {
+                cell(*rs[j], l.removeFromLeft((l.getWidth() - 12) / 2));
+                l.removeFromLeft(12);
+                j++;
+            }
+            cell(*rs[j], l);
+        }
+    }
+    b.removeFromTop(6);
+    if (romsShown_) romsButton_.setBounds(b.removeFromRight(140).withHeight(20));
+    status_.setBounds(b.removeFromTop(20));
+}
+
+void Editor::paintDeck(juce::Graphics& g) {
+    for (auto& box : {stripBox_, deckBody_}) {
+        const auto r = box.toFloat().reduced(0.5f);
+        const bool top = box == stripBox_;   // the page's upper corners are square, under the tabs
+        juce::Path p;
+        p.addRoundedRectangle(r.getX(), r.getY(), r.getWidth(), r.getHeight(), 6.0f, 6.0f, top, top, true, true);
+        g.setColour(kBox);
+        g.fillPath(p);
+        g.setColour(kRule.brighter(0.15f));
+        g.strokePath(p, juce::PathStrokeType(1.0f));
+    }
+    g.setColour(kText);
+    g.setFont(juce::FontOptions(16.0f, juce::Font::bold));
+    g.drawText(deckTitle_, deckBody_.withHeight(kDeckHead).reduced(18, 0), juce::Justification::centredLeft);
+    for (auto& [r, name] : deckSides_) {
+        g.setColour(juce::Colour(0xff202326));
+        g.fillRoundedRectangle(r.toFloat(), 5.0f);
+        g.setColour(kMotion.withAlpha(0.3f));
+        g.drawRoundedRectangle(r.toFloat().reduced(0.5f), 5.0f, 1.0f);
+        g.setColour(kMotion);
+        g.setFont(juce::FontOptions(14.0f, juce::Font::bold));
+        g.drawText(name, r.withHeight(kSideHead).reduced(13, 0).withTrimmedTop(3), juce::Justification::centredLeft);
+    }
+    for (auto& [r, name] : subheads_) {
+        g.setColour(kText.withAlpha(0.6f));
+        g.setFont(juce::FontOptions(13.0f, juce::Font::bold));
+        g.drawText(name, r.reduced(4, 0), juce::Justification::centredLeft);
+        g.setColour(kRule);
+        g.drawHorizontalLine(r.getBottom(), float(r.getX()), float(r.getRight()));
+    }
+}
+
 void Editor::paint(juce::Graphics& g) {
     g.fillAll(kBg);
     if (nativeW_ <= 0) return;
@@ -1219,6 +1585,7 @@ void Editor::paint(juce::Graphics& g) {
     }
     if (boxes_.empty() && stripBox_.isEmpty()) return;
     g.addTransform(juce::AffineTransform::scale(float(getWidth()) / float(nativeW_)));   // as the children
+    if (!deckBody_.isEmpty()) return paintDeck(g);
     if (!stripBox_.isEmpty()) {   // the strip: a box with no heading
         g.setColour(kBox);
         g.fillRoundedRectangle(stripBox_.toFloat(), 6.0f);
@@ -1319,9 +1686,17 @@ void Editor::layoutHardware() {
 
 void Editor::layoutNative() {
     stripBox_ = {};
+    deckBody_ = {};
     if (proc_.hardwareMode() && panelView_) {
         layoutHardware();
         return;
+    }
+    if (strip_) {
+        const bool deck = deckShown();
+        strip_->deck = deck;
+        for (auto& c : strip_->cards) c->tab.setVisible(deck), c->label.setVisible(!deck);
+        for (auto& t : strip_->pageTabs) t.second->setVisible(deck);
+        if (deck) return layoutDeck();
     }
     title_.setFont(juce::FontOptions(kTitle, juce::Font::bold));
     auto b = juce::Rectangle<int>(nativeW_, nativeH_).reduced(kPad);
@@ -1343,9 +1718,12 @@ void Editor::layoutNative() {
         b.removeFromTop(12);
     }
     auto place = [](Row& r, juce::Rectangle<int> row, int nameW) {
-        r.name.setBounds(row.removeFromLeft(nameW));
+        auto nameAt = row.removeFromLeft(nameW);
+        if (r.moved) r.motionTag.setBounds(nameAt.removeFromRight(kMotionTagW));
+        r.name.setBounds(nameAt);
         r.readout.setBounds(row.removeFromRight(kReadW));
-        if (r.sync) r.sync->setBounds(row.removeFromRight(76).reduced(2, 3));
+        if (r.sync && (r.sync->isVisible() || !r.list()))   // a list that is no time now has the room
+            r.sync->setBounds(row.removeFromRight(76).reduced(2, 3));
         auto c = row.reduced(6, 3);
         if (r.toggle) c = c.withWidth(40);
         if (r.push) c = c.withWidth(140);
@@ -1361,6 +1739,7 @@ void Editor::layoutNative() {
             r.next->setBounds(a);
         }
         r.control()->setBounds(c);
+        if (r.motionMark) r.motionMark->setBounds(c);
     };
     boxes_.clear();
     subheads_.clear();
@@ -1493,18 +1872,33 @@ void Editor::timerCallback() {
         } else if (auto* prm = proc_.params.getParameter(id)) {
             text = prm->getCurrentValueAsText();
         }
-        bool unnamed = false;   // a soft slot the machine gives no name now
-        if (row.soft) {   // the machine's name for it now (Readouts::label), else the table's
-            const juce::String label = have && i < r.label.size() ? juce::String::fromUTF8(r.label[i].c_str()).trim() : juce::String();
-            unnamed = label.isEmpty();
-            const juce::String name = label.isEmpty() ? row.name0 : label;
-            if (row.name.getText() != name) row.name.setText(name, juce::dontSendNotification);
-            if (!have) text = {};   // a slot's number means nothing without the machine
+        const Readouts::Motion* mv = have && used && i < info.params.size() && i < r.motion.size() && !r.motion[i].by.empty() ? &r.motion[i] : nullptr;
+        if (mv) {   // moved by a modulation source: the readout follows it, the control stays at the value set
+            text = juce::String::fromUTF8(mv->text.c_str()).trim();
+            const auto by = juce::String::fromUTF8(mv->by.c_str());
+            if (row.motionTag.getText() != by) row.motionTag.setText(by, juce::dontSendNotification);
+            const auto note = juce::String::fromUTF8(mv->note.c_str());
+            if (row.motionTag.getTooltip() != note) row.motionTag.setTooltip(note);
+            if (row.motionMark) row.motionMark->set(mv->now, mv->lo, mv->hi);
+        }
+        if ((mv != nullptr) != row.moved) {
+            row.moved = mv != nullptr, relayout = true;
+            row.readout.setColour(juce::Label::textColourId, row.moved ? kMotion : kAccent);
         }
         if (row.group >= 0 && i < info.params.size()) {   // the machine's sub-heading for it now
             const Readouts::Choice* ch = have && r.choices && i < r.choices->size() ? &(*r.choices)[i] : nullptr;
             const juce::String sec = ch && ch->section ? juce::String::fromUTF8(ch->section->c_str()) : row.baseSection;
+            row.shortName = ch && info.units.deck ? juce::String::fromUTF8(ch->short_name.c_str()) : juce::String();
             if (sec != row.section) row.section = sec, relayout = true;
+        }
+        bool unnamed = false;   // a soft slot the machine gives no name now
+        if (row.soft) {   // the machine's name for it now (Readouts::label), else the table's
+            const juce::String label = have && i < r.label.size() ? juce::String::fromUTF8(r.label[i].c_str()).trim() : juce::String();
+            unnamed = label.isEmpty();
+            const juce::String name = label.isEmpty() ? row.name0 : row.shortName.isNotEmpty() ? row.shortName : label;
+            if (name != row.name.getText() && deckShown()) relayout = true;   // its columns break by the names
+            if (row.name.getText() != name) row.name.setText(name, juce::dontSendNotification);
+            if (!have) text = {};   // a slot's number means nothing without the machine
         }
         if (i < info.params.size()) {   // a meter: the readout alone (Readouts::Choice::meter)
             const bool m = have && r.choices && i < r.choices->size() && (*r.choices)[i].meter;
@@ -1562,12 +1956,12 @@ void Editor::timerCallback() {
         // not while synced: the dropdown shows its own setting, the readout the tempo's ("1/8 · 240 ms")
         auto* list = row.useNamed ? row.named.get() : row.combo.get();
         if (sc > 0 && used) text = Processor::syncChoices()[sc] + juce::String(juce::CharPointer_UTF8(" \xc2\xb7 ")) + text;
-        else if (used && list && list->getText().isNotEmpty() && text.endsWith(list->getText())) text = {};
+        else if (used && !mv && list && list->getText().isNotEmpty() && text.endsWith(list->getText())) text = {};
         row.readout.setText(used ? text : juce::String(juce::CharPointer_UTF8("\xe2\x80\x94")), juce::dontSendNotification);
         const bool red = sc > 0 && used && !proc_.syncFits(i);
-        if (red != row.readoutRed) row.readoutRed = red, row.readout.setColour(juce::Label::textColourId, red ? kRed : kAccent);
+        if (red != row.readoutRed) row.readoutRed = red, row.readout.setColour(juce::Label::textColourId, red ? kRed : row.moved ? kMotion : kAccent);
         if (row.prev) {   // a list's arrows go in the readout's column while it says nothing (it seldom does)
-            const bool right = !row.sync && row.readout.getText().isEmpty();
+            const bool right = !(row.sync && row.sync->isVisible()) && row.readout.getText().isEmpty();
             if (right != row.arrowsRight) row.arrowsRight = right, relayout = relayout || row.steps;
         }
         const bool nameDim = !used;
@@ -1737,6 +2131,7 @@ void Editor::showPreset(int k) {
         PresetMenu& m = *mp;
         auto at = [&](int p) { return int(std::find(m.items.begin(), m.items.end(), p) - m.items.begin()); };   // its place
         const int n = int(m.items.size()), shown = at(presetShown_);
+        m.box.ticked = shown < n ? shown + 1 : 0;
         juce::String text = m.idle();
         if (shown < n) {
             const Preset& p = presetList_[size_t(presetShown_)];

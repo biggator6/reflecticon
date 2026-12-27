@@ -36,6 +36,8 @@ public:
     // for the screen is cut into even ones without headings. Opening the menu does this.
     void arrange(int free_w, int free_h);
     int menuRow() const { return row_; }   // arrange()'s row height; 0: the look's own
+    // An item the menu ticks while nothing is selected (a presets menu, whose selection does not stay); 0: none
+    int ticked = 0;
     void showPopup() override;
 
 private:
@@ -64,6 +66,10 @@ class ListLook : public juce::LookAndFeel_V4 {
 public:
     juce::PopupMenu::Options getOptionsForComboBoxPopupMenu(juce::ComboBox&, juce::Label&) override;
     void preparePopupMenuWindow(juce::Component&) override;
+    // the ticked row in the accent colour, tick and name
+    void drawPopupMenuItem(juce::Graphics&, const juce::Rectangle<int>& area, bool separator, bool active, bool highlighted,
+                           bool ticked, bool subMenu, const juce::String& text, const juce::String& shortcut,
+                           const juce::Drawable* icon, const juce::Colour* colour) override;
     void getIdealPopupMenuSectionHeaderSizeWithOptions(const juce::String&, int standardMenuItemHeight, int& idealWidth,
                                                        int& idealHeight, const juce::PopupMenu::Options&) override;
     void drawPopupMenuSectionHeaderWithOptions(juce::Graphics&, const juce::Rectangle<int>& area, const juce::String& name,
@@ -150,6 +156,17 @@ private:
     int stripH() const;
     void layoutStrip(juce::Rectangle<int> box);
     void stripRows(std::vector<Row*>& line, std::vector<Row*>& runs, std::vector<Row*>& rest) const;
+    // Info::units.deck (kit_editor.cpp, layoutDeck): tabs for the processors, the page under them, one window size
+    bool deckShown() const { return proc_.info().units.deck && stripShown(); }
+    void layoutDeck();
+    void paintDeck(juce::Graphics& g);
+    int deckRowsH() const;                              // the page's rows' height: deck_rows, or more where a page needs it
+    std::vector<std::vector<Row*>> deckColumns() const;   // the page's rows, by column (those at the side left out)
+    int sideOf(const Row& r) const;                     // Units::side's section it is in, or -1
+    Row* deckHeader() const;                            // Unit::header of the page shown, or null
+    juce::Rectangle<int> deckBody_;                     // the page (empty: not this layout)
+    std::vector<std::pair<juce::Rectangle<int>, juce::String>> deckSides_;   // the side's boxes
+    juce::String deckTitle_;
     void updateStrip(const Readouts& r);   // the routing drawn, which processors are silenced, whose page shows, the cards' notes
 
     // A momentary parameter's button: on while held, and for at least half a second (a click still
@@ -185,8 +202,25 @@ private:
         ~Momentary() override { finish(); }
     };
 
+    // A value the machine moves by itself (Readouts::motion), drawn over the row's slider: a line for the range it is
+    // moved over, and a marker where it is. The slider under it stays at the value set, and takes the mouse.
+    struct MotionMark : juce::Component {
+        const juce::Slider* slider = nullptr;
+        float now = -1, lo = 0, hi = 0;
+        MotionMark() { setInterceptsMouseClicks(false, false); }
+        void set(float n, float l, float h) {
+            if (n == now && l == lo && h == hi) return;
+            now = n, lo = l, hi = h;
+            repaint();
+        }
+        void paint(juce::Graphics& g) override;
+    };
+
     struct Row {
         juce::Label name, readout;
+        juce::Label motionTag;                    // what moves it (Readouts::Motion::by), at the end of the name's column
+        std::unique_ptr<MotionMark> motionMark;   // with a slider
+        bool moved = false;
         std::unique_ptr<juce::Slider> slider;
         std::unique_ptr<StepCombo> combo;
         std::unique_ptr<juce::ToggleButton> toggle;
@@ -208,6 +242,7 @@ private:
         bool meter = false;    // Readouts::Choice::meter: the readout alone, no control
         bool stripOnly = false;   // Info::units: a processor's Bypass or Solo, on its card (Strip), in no box
         int unit = -1;            // Info::units: the processor whose program this is (Unit::runs), its list on its card
+        juce::String shortName;   // Readouts::Choice::short_name
         juce::String name0;    // the table's name, for a soft row the machine gives none
         // Readouts::choices: the machine's names for the values, a list in place of the slider while
         // it gives them; and the slider's range cut to what does anything now

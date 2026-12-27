@@ -19,6 +19,7 @@ namespace dp4plug {
 namespace {
 
 using dp4::kSlots;
+constexpr int kFirstSlots = 23;   // the slots the table began with, in one run; the rest are at its end
 
 // The parameters, in table order: settled in round 10, so ids and order stay; anything new goes at the end.
 // A kit::Preset sets the first five (configuration and unit presets).
@@ -28,13 +29,16 @@ enum P {
     Output1, Output2, Output3, Output4, // and its output pots (after DACs 1-4)
     BypassA, BypassB, BypassC, BypassD,
     ModeA, ModeB, ModeC, ModeD,         // what a bypass does: the configuration's (b)ypass (k)ill field per unit
-    Slot0,                              // unit u's slot k (field k + 1) is Slot0 + u * kSlots + k
-    AnalogOn = Slot0 + 4 * kSlots,      // the analog model switch (core/analog_stage.hpp)
+    Slot0,                              // unit u's slot k (field k + 1) is slot_param(u, k)
+    AnalogOn = Slot0 + 4 * kFirstSlots, // the analog model switch (core/analog_stage.hpp)
     RouteABCD, RouteAB, RouteCD,        // the configuration's routing fields (dp4::kRouteAddr)
     SoloA, SoloB, SoloC, SoloD,         // the strip's Solo (the plugin's: Engine::set_holds)
-    NumParams
+    More0,                              // each unit's slots 24-31, added with the modulation pages
+    NumParams = More0 + 4 * (kSlots - kFirstSlots)
 };
-constexpr int slot_param(int u, int k) { return Slot0 + u * kSlots + k; }
+constexpr int slot_param(int u, int k) {
+    return k < kFirstSlots ? Slot0 + u * kFirstSlots + k : More0 + u * (kSlots - kFirstSlots) + k - kFirstSlots;
+}
 // What the display's ms lasts on the evenly stepped times (delays, taps, predelays, reflections), measured through
 // the plugin: MultiTap 1 Time 0.993824 real ms a step (100 to 1800), the Dual Delay's 0.993810 (100 to 800), the
 // Hall's Predelay Time 0.99369 (50 to 400). That is 35.5 samples at the unit's fs (1,536,000 / 43 Hz,
@@ -265,7 +269,7 @@ public:
         // the slots' times (choices()) stand for the unit only once it has loaded: until then the synced values wait
         o.sync_unit.assign(NumParams, 0.0);
         if (!have)
-            for (int k = 0; k < 4 * kSlots; k++) o.sync_unit[size_t(Slot0 + k)] = std::nan("");
+            for (int k = 0; k < 4 * kSlots; k++) o.sync_unit[size_t(slot_param(k / kSlots, k % kSlots))] = std::nan("");
         const int cfg = have ? p.config : target_.config;
         const Lists& ls = lists();
         o.param[Config] = cfg < int(ls.config.size()) && !ls.config[size_t(cfg)].empty() ? ls.config[size_t(cfg)]
@@ -277,7 +281,7 @@ public:
             if (!(slot_units_ >> u & 1)) r = "";   // no preset of its own (it runs the configuration's): no row
             else if (v == -2) r = "set on the panel";
             else if (v + 1 >= 0 && v + 1 < int(names.size())) r = names[size_t(v + 1)];
-            else if (v < 0) r = "the configuration's";
+            else if (v < 0) r = "Configuration";
             else r = num2(v) + (have && p.unit_name[u][0] ? " " + tidy(p.unit_name[u], 16) : "");
         }
         auto db = [](float x) {
@@ -325,13 +329,15 @@ public:
         }
         o.routing = route_line_;
         o.unit_notes.assign(4, "");
+        o.unit_programs.assign(4, "");
         for (int u = 0; u < 4; u++) {
+            if (const auto* runs = slot_own_ >> u & 1 ? catalog_->algorithm(slot_alg_[u]) : nullptr) o.unit_programs[size_t(u)] = tidy(runs->name, 16);
             if (!(slot_own_ >> u & 1)) {
                 if (u > 0 && (slot_own_ >> (u - 1) & 1)) o.unit_notes[size_t(u)] = std::string("runs with Unit ") + char('A' + u - 1);
                 continue;
             }
             const dp4::Catalog::Algorithm* al = catalog_->algorithm(slot_alg_[u]);
-            if (!(slot_units_ >> u & 1) && al) o.unit_notes[size_t(u)] = tidy(al->name, 16) + "  (the configuration's)";
+            if (!(slot_units_ >> u & 1) && al) o.unit_notes[size_t(u)] = tidy(al->name, 16) + "  (from the configuration)";
         }
         // the parameters: named from the catalog for the unit's algorithm, the value as the unit's page prints
         // it; from the latest RAM copy, or, while a load is on its way, from what it will load (predict())
@@ -349,6 +355,7 @@ public:
                     o.param[size_t(slot_param(u, k))] = t;
             }
         o.choices = choices();
+        motions(p, o);
         if (p.busy) o.status = "loading...";
         else if (p.divert_unit >= 0)
             o.status = divert_note(p);
@@ -444,12 +451,21 @@ public:
         engine_.process(in, out_l, out_r, n);
         owner_.store(0, std::memory_order_release);
     }
+    // the modulation pages' sources; dropped with the audio while the control side is loading
+    void midi(const uint8_t* bytes, int n, int offset) override {
+        int free = 0;
+        if (!owner_.compare_exchange_strong(free, 2, std::memory_order_acq_rel)) return;
+        engine_.midi(bytes, n, offset);
+        owner_.store(0, std::memory_order_release);
+    }
 
 private:
     struct Slot {
         bool ok = false, settable = false, wide = false;
         bool meter = false;   // GainChange: no value in RAM; its readout the OS's text for the meter now (readouts())
         int min = 0, max = 0, value = 0;
+        uint16_t addr = 0;    // where the value is
+        bool is_signed = false;
         std::string label, reading;   // the catalog's name for the field, its value with its unit
         float norm(int raw) const { return max > min ? float(raw - min) / float(max - min) : 0.0f; }
         int raw(float x) const { return min + int(std::lround(std::clamp(x, 0.0f, 1.0f) * float(max - min))); }
@@ -472,7 +488,7 @@ private:
             slots_serial_ = snap_.serial;
             select_ = ram_[size_t(0x4978 - 0x4000)];
             slot_predicted_ = false;
-            slot_units_ = snap_.units, slot_own_ = snap_own_, slot_arr_ = snap_.arrangement;
+            slot_units_ = snap_.units, slot_own_ = snap_own_, slot_arr_ = snap_.arrangement, slot_config_ = snap_.config;
             for (int u = 0; u < 4; u++) slot_keeps_[u] = true, slot_mode_[u] = mode_field_[u] >= 0;
             if (!p.editing)   // the OS holds what was sent: start again from what it holds
                 for (int u = 0; u < 4; u++)
@@ -510,6 +526,11 @@ private:
             for (int k = 0; k < kSlots; k++) {
                 const Slot& s = slot_[u][k];
                 const dp4::Catalog::Field& f = al->field[k + 1];
+                if (const int m = k + 1 - al->modulation; s.ok && al->modulation > 0 && m >= 0 && m < 8) {   // its two routings, four fields each
+                    static const char* const kField[] = {"Source", "Moves", "From", "To"};
+                    (*v)[size_t(slot_param(u, k))].section = m < 4 ? "Mod1" : "Mod2";
+                    (*v)[size_t(slot_param(u, k))].short_name = kField[m % 4];
+                }
                 if (s.ok && s.meter) (*v)[size_t(slot_param(u, k))].meter = true;   // its readout alone, no control
                 // a time (the host's tempo sync): each value the slot takes and what it lasts, as the catalog has them
                 if (s.ok && s.settable && k + 1 <= al->before_modulation() && f.timed && s.min == f.min && s.max == f.max) {
@@ -519,6 +540,11 @@ private:
                     const double real = f.step > 0 ? kDisplayMs : 1.0;   // what the display's ms lasts
                     for (int raw = s.min; raw <= s.max; raw++)
                         c.sync_values.push_back(s.norm(raw)), c.sync_times.push_back(float(al->time(k + 1, raw) * real));
+                }
+                if (s.ok && is_destination(*al, k + 1)) {   // the OS prints a number: the parameter it stands for
+                    kit::Readouts::Choice& c = (*v)[size_t(slot_param(u, k))];
+                    for (int raw = s.min; raw <= s.max; raw++) c.names.push_back(destination(*al, raw)), c.values.push_back(s.norm(raw));
+                    continue;
                 }
                 if (!s.ok || k + 1 > al->last || f.kind != dp4::Catalog::Kind::Choice || s.min != f.min || s.max != f.max) continue;
                 kit::Readouts::Choice& c = (*v)[size_t(slot_param(u, k))];
@@ -535,18 +561,19 @@ private:
         return choices_;
     }
     // The program names, as the unit holds them now (the user's in its RAM, the rest in the data EPROM): the
-    // configurations 0-51 ("14 Bloom Room"), and per unit "the configuration's" (-1) then presets 00-99 from
+    // configurations 0-51 ("14 Bloom Room"), and per unit "Configuration: Hall Reverb" (-1: what the
+    // configuration itself runs on it, few of them a preset of the table's) then presets 00-99 from
     // the table the slots' configuration takes for it (1U, 2U or 4U; none for a joined unit). Read again with
     // each RAM copy or arrangement; lists_gen_ moves only when a name changes.
     struct Lists {
         std::vector<std::string> config;
         std::array<std::vector<std::string>, 4> preset;
-        std::array<kit::Columns, 4> type;   // each preset's heading (preset_type), "" for "the configuration's"
+        std::array<kit::Columns, 4> type;   // each preset's heading (preset_type), "" for the first, the configuration's own
         bool operator==(const Lists& o) const { return config == o.config && preset == o.preset && type == o.type; }
     };
     const Lists& lists() const {
-        if (lists_ok_ && lists_serial_ == snap_.serial && lists_arr_ == slot_arr_ && lists_units_ == slot_units_) return lists_;
-        lists_ok_ = true, lists_serial_ = snap_.serial, lists_arr_ = slot_arr_, lists_units_ = slot_units_;
+        if (lists_ok_ && lists_serial_ == snap_.serial && lists_arr_ == slot_arr_ && lists_units_ == slot_units_ && lists_config_ == slot_config_) return lists_;
+        lists_ok_ = true, lists_serial_ = snap_.serial, lists_arr_ = slot_arr_, lists_units_ = slot_units_, lists_config_ = slot_config_;
         Lists n;
         char nm[17];
         for (int c = 0; c <= 51; c++)
@@ -556,7 +583,9 @@ private:
             if (!(slot_units_ >> u & 1) || !preset_kind(slot_arr_, u, &k)) continue;
             auto& p = n.preset[size_t(u)];
             auto& t = n.type[size_t(u)];
-            p.push_back("the configuration's");
+            const uint8_t* rec = dp4::Catalog::config_record(ram_.data(), data_.data(), slot_config_);
+            const auto* runs = rec ? catalog_->algorithm(rec[17 + dp4::Catalog::kUnitBase[u] - dp4::Catalog::kUnitBase[0]]) : nullptr;
+            p.push_back(runs ? "Configuration: " + tidy(runs->name, 16) : std::string("Configuration"));
             t.push_back("");
             for (int v = 0; v < 100; v++) {
                 p.push_back(num2(v) + (dp4::preset_name(ram_.data(), data_.data(), k, v, nm) && tidy(nm, 16).size() ? " " + tidy(nm, 16) : ""));
@@ -580,6 +609,69 @@ private:
         }
         return m;
     }
+    // Field f is a routing's destination (the second of its four fields), and what value v of it names: the OS prints
+    // the number of the field the source moves; here with that field's name ("03 Bass Fc"), or "-" where the
+    // algorithm has no such field (the OS takes 0-34 for all of them).
+    static bool is_destination(const dp4::Catalog::Algorithm& al, int f) {
+        return al.modulation > 0 && (f == al.modulation + 1 || f == al.modulation + 5);
+    }
+    static std::string destination(const dp4::Catalog::Algorithm& al, int v) {
+        if (v == 0) return "Off";
+        return num2(v) + " " + (v <= al.last && al.field[v].ok ? al.field[v].label : "-");
+    }
+    // A routing with a source on moves unit u's field k + 1: the OS writes the moved value where the parameter is.
+    bool modulated(int u, int k) const {
+        const dp4::Catalog::Algorithm* al = catalog_->algorithm(slot_alg_[u]);
+        if (!al || !al->modulation) return false;
+        for (int m = al->modulation - 1; m < al->modulation + 7 && m + 1 < kSlots; m += 4)
+            if (slot_[u][m].value > 0 && slot_[u][m + 1].value == k + 1) return true;
+        return false;
+    }
+    // What the units' routings move (Readouts::motion): per slot a routing with a source on names, the value the OS holds
+    // now (Shown::area), and the range the routing covers: its Param Range Min and Max (0-127) of the field's own
+    // range (check_machine, section 11). None while a load is on its way.
+    void motions(const dp4::Shown& p, kit::Readouts& o) const {
+        o.motion.assign(NumParams, {});
+        if (p.busy || slot_predicted_ || snap_.load_gen != p.load_gen) return;
+        for (int u = 0; u < 4; u++) {
+            const dp4::Catalog::Algorithm* al = catalog_->algorithm(slot_alg_[u]);
+            if (!al || !al->modulation || !(snap_own_ >> u & 1)) continue;
+            for (int r = 0; r < 2; r++) {
+                const int m = al->modulation - 1 + 4 * r;   // the routing's first slot, its source
+                if (m + 3 >= kSlots) break;
+                const int src = slot_[u][m].value, k = slot_[u][m + 1].value - 1;
+                if (src <= 0 || k < 0 || k >= kSlots) continue;
+                const Slot& s = slot_[u][k];
+                if (!s.ok || !s.settable) continue;
+                auto end = [&](int slot) { return s.norm(s.min + int(std::lround(double(s.max - s.min) * slot_[u][slot].value / 127.0))); };
+                const float lo = end(m + 2), hi = end(m + 3);
+                const std::string note = "Mod" + std::to_string(r + 1) + ": moved by " + slot_[u][m].reading + ", from " +
+                                         slot_[u][m + 2].reading + " to " + slot_[u][m + 3].reading + " of its range";
+                kit::Readouts::Motion& w = o.motion[size_t(slot_param(u, k))];
+                if (!w.by.empty()) {   // both routings move it
+                    w.by = "Mod1+2";
+                    w.note += "\n" + note;
+                    const float a = std::min({w.lo, w.hi, lo, hi}), b = std::max({w.lo, w.hi, lo, hi});
+                    w.lo = a, w.hi = b;
+                    continue;
+                }
+                w.by = "Mod" + std::to_string(r + 1), w.note = note, w.lo = lo, w.hi = hi;
+                int v = s.value;
+                const int at = int(s.addr) - int(p.area_at[u]);
+                if (p.area_at[u] && at >= 0 && at + (s.wide ? 1 : 0) < 64) {
+                    v = s.wide ? p.area[u][at] << 8 | p.area[u][at + 1] : p.area[u][at];
+                    if (s.is_signed) v = int8_t(v);
+                }
+                w.now = s.norm(std::clamp(v, s.min, s.max));
+                w.text = s.reading;
+                dp4::PageReader::Field f;
+                if (v == s.value) continue;
+                if (is_destination(*al, k + 1)) w.text = destination(*al, v);
+                else if (reader_->set_value(u, k + 1, v) && reader_->field(u, k + 1, &f)) w.text = f.reading;
+                reader_->set_value(u, k + 1, s.value);
+            }
+        }
+    }
     // the slots from a RAM image pr has loaded, for the units in `units`
     void fill_slots(dp4::PageReader& pr, int units) const {
         for (int u = 0; u < 4; u++) {
@@ -590,19 +682,19 @@ private:
                 Slot& s = slot_[u][k];
                 s = Slot();
                 dp4::PageReader::Field f;
-                // the fields before the modulation pages: their sources (MIDI controllers, the CV input, footswitch
-                // 1) never move in the plugin (core/SOURCE.md)
-                if (!al || k + 1 > un.last || k + 1 > al->before_modulation() || !pr.field(u, k + 1, &f)) continue;
+                if (!al || k + 1 > un.last || !pr.field(u, k + 1, &f)) continue;
                 s.ok = true;
                 s.settable = !f.read_only && f.max > f.min;
                 s.wide = f.wide;
                 s.min = f.min, s.max = f.max, s.value = f.value;
+                s.addr = f.value_addr, s.is_signed = f.type == 0x01 || f.type == 0x03;
                 s.label = al->field[k + 1].label;
                 // the only read-only fields are the expanders' and gates' GainChange: a meter of the gain change now
                 // (DP/4+ manual, Section 2), which the RAM does not hold; readouts() gives it the OS's text from the
                 // unit's ESP (PageReader::meter). Any other read-only field would be hidden ("")
                 s.meter = f.read_only && pr.is_meter(u, k + 1);
                 s.reading = s.meter ? std::string(" ") : f.read_only ? std::string() : f.reading[0] ? std::string(f.reading) : std::string(" ");
+                if (is_destination(*al, k + 1)) s.reading = destination(*al, f.value);
             }
         }
     }
@@ -627,7 +719,7 @@ private:
             reload = reload || ((units >> u & 1) && t.preset[u] < 0 && snap_.preset[u] != -1);
         if (reload && !dp4::Catalog::predict_config(pred_.data(), data_.data(), t.config)) return;
         slot_predicted_ = true;
-        slot_units_ = units, slot_arr_ = arrangement;
+        slot_units_ = units, slot_arr_ = arrangement, slot_config_ = t.config;
         for (int u = 0; u < 4; u++) {
             // what the copy holds stays on a unit the load leaves alone
             slot_keeps_[u] = !reload && t.preset[u] == snap_.preset[u];
@@ -802,6 +894,10 @@ private:
                         offer_vec_[size_t(i)] = std::nanf("");
                         continue;
                     }
+                    // a modulated parameter is offered once a load at most, as the load left it: from then on the
+                    // source moves it, and the host's value stays put (its readout follows)
+                    if (told_gen_[u][k] == p.load_gen && modulated(u, k)) continue;
+                    told_gen_[u][k] = p.load_gen;
                     if (s.raw(believed(i)) == s.value || offered_raw_[u][k] == s.value) continue;
                     put(i, s.norm(s.value));
                     offered_raw_[u][k] = s.value;
@@ -943,13 +1039,13 @@ private:
     // what the slots stand for: a prediction or the copy, its units that take a preset of their own and those
     // with pages, arrangement, units whose bypass the copy still tells, units with a (b)ypass (k)ill field
     mutable bool slot_predicted_ = false;
-    mutable int slot_units_ = 0, slot_own_ = 0, slot_arr_ = -1;   // units with a preset of their own, with pages
+    mutable int slot_units_ = 0, slot_own_ = 0, slot_arr_ = -1, slot_config_ = -1;   // units with a preset of their own, with pages
     mutable int snap_own_ = 0;                                     // the copy's units with pages (own_units)
     mutable bool slot_keeps_[4] = {true, true, true, true}, slot_mode_[4] = {};
     mutable Lists lists_;
     mutable bool lists_ok_ = false;
     mutable uint32_t lists_serial_ = 0, lists_gen_ = 0, choices_lists_ = ~0u;
-    mutable int lists_arr_ = -2, lists_units_ = -1;
+    mutable int lists_arr_ = -2, lists_units_ = -1, lists_config_ = -2;
     mutable dp4::Loaded snap_;
     mutable Slot slot_[4][kSlots];
     mutable bool bypassed_[4] = {};
@@ -959,6 +1055,7 @@ private:
     mutable bool edited_[4] = {};   // the unit's program is edited (byte 0 bit 2), units with pages only
     mutable int posted_raw_[4][kSlots] = {};
     mutable int offered_raw_[4][kSlots] = {};
+    mutable uint32_t told_gen_[4][kSlots] = {};   // the load after which the host had the slot's value, or was offered it
     mutable int offered_byp_[4] = {-1, -1, -1, -1};
     // the configuration's routing (read_routing): sources less one ($4979), each field's number in the configuration
     // (-1 none), value and names; the line drawn; the Solo switches (bit u) and what was offered
@@ -991,6 +1088,7 @@ kit::Info make_info() {
     i.settings_name = "ReflecticonDP4";
     i.rom_env = "DP4_ROMPATH";
     i.inputs = 2;
+    i.midi_input = true;   // the modulation pages' sources (Engine::midi)
     i.tail_seconds = 30;   // fixed (shared/README.md, Tails): the longest decaying configuration, 45, rings 11.2 s
     using K = kit::Param;
     i.params = {
@@ -1018,17 +1116,20 @@ kit::Info make_info() {
     for (int u = 0; u < 4; u++)
         i.params.push_back({std::string("mode") + kUnit[u], std::string("Bypass mode ") + kUnit[u], K::Choice, 0, 1, 0,
                             {"bypass (dry)", "kill (silent)"}, ""});
-    // Per unit, fields 1-23 of its algorithm's edit pages, in the OS's order (Mix and Volume, then the
-    // algorithm's own): every field of all 62 algorithms but the modulation pages, the last 8 fields of 55 of
-    // them (two routings, "Mod1 Src" on), whose sources are MIDI controllers, the CV input and footswitch 1,
-    // none of which the plugin has (core/SOURCE.md). The most fields before those pages is 23 (catalog.h).
-    for (int u = 0; u < 4; u++)
-        for (int k = 0; k < kSlots; k++) {
-            char id[16], name[40];
-            std::snprintf(id, sizeof id, "slot%c%02d", kUnit[u], k + 1);
-            std::snprintf(name, sizeof name, "Unit %c parameter %d", kUnit[u], k + 1);
-            i.params.push_back({id, name, K::Float, 0, 1, 0, {}, ""});
-        }
+    // Per unit, the fields of its algorithm's edit pages, in the OS's order (Mix and Volume, then the algorithm's
+    // own, then in 55 of the 62 the modulation pages: two routings of a source, a destination and its range). The
+    // most an algorithm has is 31; the table began with 23, the most before the modulation pages, so 24-31 are at
+    // its end.
+    auto add_slots = [&i](int from, int to) {
+        for (int u = 0; u < 4; u++)
+            for (int k = from; k < to; k++) {
+                char id[16], name[40];
+                std::snprintf(id, sizeof id, "slot%c%02d", kUnit[u], k + 1);
+                std::snprintf(name, sizeof name, "Unit %c parameter %d", kUnit[u], k + 1);
+                i.params.push_back({id, name, K::Float, 0, 1, 0, {}, ""});
+            }
+    };
+    add_slots(0, kFirstSlots);
     i.params.push_back({"analog", "Analog model", K::Bool, 0, 1, 1, {}, ""});
     // the configuration's routing fields, named as its pages name them (readouts(): which of them it has, and their
     // names, change with the number of sources)
@@ -1036,6 +1137,7 @@ kit::Info make_info() {
     i.params.push_back({"routeAB", "AB routing", K::Int, 0, 3, 0, {}, ""});
     i.params.push_back({"routeCD", "CD routing", K::Int, 0, 3, 0, {}, ""});
     for (int u = 0; u < 4; u++) i.params.push_back({std::string("solo") + kUnit[u], std::string("Solo ") + kUnit[u], K::Bool, 0, 1, 0, {}, ""});
+    add_slots(kFirstSlots, kSlots);
     // the boxes (each page must fit 900 pt). "Configuration" over every page is the strip (Info::units): the
     // configuration and the kit's Mix, a card per unit (its preset, Bypass and Solo), the routing drawn, and the
     // configuration's routing fields. A page per unit: its box as wide as two, the preset, bypass mode, then its
@@ -1077,9 +1179,11 @@ kit::Info make_info() {
         i.units.per_row = 2;
         for (int u = 0; u < 4; u++) {
             const std::string X(1, kUnit[u]);
-            U::Unit c{"Unit " + X, X, "preset" + X, "bypass" + X, "solo" + X, u};
+            U::Unit c{"Unit " + X, X, "preset" + X, "bypass" + X, "solo" + X, u, "mode" + X};
             i.units.units.push_back(c);
         }
+        i.units.deck = true;
+        i.units.side = {"Mod1", "Mod2"};
     }
     // the slots are soft: each row takes the name the unit's algorithm gives the field (Readouts::label) and
     // is hidden where the algorithm has no such field; the host keeps the table's names
@@ -1189,9 +1293,14 @@ kit::Info make_info() {
                      "an editor sends it, so the unit shows the page; after a load it takes the loaded value. "
                      "GainChange (the expanders, gates and compressors) is a meter, read only on the unit too: its "
                      "readout is the gain change as the unit's page prints it, with no control. Hidden where the "
-                     "algorithm has fewer parameters, on its modulation pages (their sources, MIDI controllers, the "
-                     "CV input and footswitch 1, do not move in the plugin), and where the unit does not run on its "
-                     "own. A time (a delay, predelay, tap, reflection, decay, attack or release) can follow the host's "
+                     "algorithm has fewer parameters, and where the unit does not run on its own. The last eight, where "
+                     "the algorithm has them, are its two modulation routings: a source, the parameter it moves and the "
+                     "range it moves it over (Min above Max turns it round). A "
+                     "parameter one moves is marked Mod1 or Mod2: the line under its control is that range, the "
+                     "marker on it and the readout where the source has it now, and the control the value set. The sources play from the MIDI the plugin is "
+                     "sent, on any channel: controllers 4 and 71, pitch bend, aftertouch, note velocity and the mod "
+                     "wheel as the unit starts (its SYSTEM pages choose others); the CV input and footswitch 1 do not "
+                     "move in the plugin. A time (a delay, predelay, tap, reflection, decay, attack or release) can follow the host's "
                      "tempo: Sync takes the value whose time comes nearest the note; a load sets its own and turns the "
                      "sync off, as does another algorithm in the unit. The display's ms on a delay, tap, predelay or "
                      "reflection lasts 0.994 ms (35.5 samples at the unit's 35.72 kHz), so a quarter note at 120 BPM "

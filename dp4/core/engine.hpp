@@ -87,6 +87,7 @@
 #include "dp4.h"
 #include "../../ensoniq/analog.hpp"
 #include "../../shared/core/mailbox.hpp"
+#include "../../shared/core/midi.hpp"
 #include "../../shared/core/panel.hpp"
 #include "../../shared/core/rate_bridge.hpp"
 #include "../../shared/core/seqlock.hpp"
@@ -106,9 +107,48 @@ constexpr long kRateNum = 1536000, kRateDen = 43;
 constexpr double kFs = double(kRateNum) / double(kRateDen);
 constexpr uint64_t frames_ms(double t) { return uint64_t(t * kFs / 1000.0); }
 
-// per unit, fields 1-23 of its algorithm: every field before the modulation pages of all 62 (the catalog's
-// Algorithm::before_modulation; plugin/dp4_machine.cpp says why not the modulation pages)
-constexpr int kSlots = 23;
+// per unit, fields 1-31 of its algorithm: every field of all 62, the modulation pages (the last 8 of 55 of them)
+// included; at most 23 come before those pages (the catalog's Algorithm::before_modulation)
+constexpr int kSlots = 31;
+
+// The host's MIDI on its way to the OS (Engine::midi): the modulation sources, which the OS takes on its control
+// channel. Whole messages, sent one at a time between the driver's own; a controller's newer value replaces one still
+// waiting once kCrowded messages wait, so a dense stream or a load holds up its latest value and not every step.
+struct ModMidi {
+    struct Msg { uint8_t b[3]; uint8_t n; };
+    static constexpr int kMost = 128, kCrowded = 16;
+    Msg q[kMost];
+    int head = 0, count = 0;
+    uint64_t dropped = 0;
+    Msg& at(int i) { return q[(head + i) % kMost]; }
+    void push(const uint8_t* b, int n) {
+        const uint8_t kind = n > 0 ? b[0] & 0xF0 : 0;
+        const int need = kind == 0xD0 ? 2 : 3;
+        // notes, key pressure, controllers, channel pressure and bend. Not program changes and SysEx: the driver
+        // loads and edits by those, and one of the host's would leave it with the wrong idea of what is loaded
+        if (n < need || kind < 0x80 || kind == 0xC0 || kind == 0xF0) return;
+        const bool steps = kind == 0xB0 || kind == 0xD0 || kind == 0xE0;
+        if (steps && count >= kCrowded)
+            for (int i = count - 1; i >= 0; i--) {
+                Msg& m = at(i);
+                if ((m.b[0] & 0xF0) != kind || (kind == 0xB0 && m.b[1] != b[1])) continue;
+                std::memcpy(m.b, b, size_t(need));
+                return;
+            }
+        if (count == kMost) {
+            dropped++;
+            return;
+        }
+        Msg& m = at(count++);
+        std::memcpy(m.b, b, size_t(need));
+        m.n = uint8_t(need);
+    }
+    Msg pop() {
+        const Msg m = q[head];
+        head = (head + 1) % kMost, count--;
+        return m;
+    }
+};
 
 struct Target {
     int config = 14;
@@ -184,6 +224,9 @@ struct Shown {
     uint32_t adopt_serial = 0;
     uint32_t load_gen = 0;
     int32_t meter[4] = {};              // per unit: GPR $BF of the unit's ESP (24 bits), the GainChange meter's source
+    uint16_t area_at[4] = {};           // per unit: where its fields' values are ($510D + $3C * unit, +$1E), and the
+    uint8_t area[4][64] = {};           // bytes there now: a modulated field's value as it moves (the RAM copy is
+                                        // half a second apart)
     bool editing = false;               // edits not yet taken by the OS
     int edit_note = 0;                  // 1: SysEx is off on the unit's SYSTEM pages; 2: an edit was not taken
     uint32_t target_taken = 0, edits_taken = 0;   // the last target and edits the driver took (their post numbers)
@@ -338,6 +381,14 @@ public:
     }
 
     // ---- audio thread ----
+    // One MIDI event of the host's, `offset` host samples into the next process() (kit::Machine::midi). Any channel:
+    // it goes to the OS on the unit's own control channel (ModMidi, pump_midi).
+    void midi(const uint8_t* bytes, int n, int offset) {
+        if (!bridge_.ready() || n < 2 || bytes[0] < 0x80 || bytes[0] >= 0xF0) return;
+        // four bytes each, padded: the queue's ring is a multiple of that, so no message comes out in two parts
+        const uint8_t m[4] = {bytes[0], bytes[1], n > 2 ? bytes[2] : uint8_t(0), 0};
+        midiq_.push(bridge_.internal_time(offset), m, 4);
+    }
     // stereo in; in and out may alias
     void process(const float* const* in, float* out_l, float* out_r, int n) {
         if (!bridge_.ready() || !m_) {
@@ -355,7 +406,9 @@ public:
         const float* ins[2] = {in[0], in[1] ? in[1] : in[0]};
         uint32_t lit[4][3] = {}, frames = 0;
         bridge_.process(ins, out_l, out_r, n, [&](const float* const* x, float* l, float* r, int count) {
+            const double t0 = double(bridge_.rendered());
             for (int i = 0; i < count; i++) {
+                midiq_.pop_before(t0 + i + 1, [&](double, const uint8_t* b, int len) { mod_midi_.push(b, len); });
                 for (int k = 0; k < 4; k++) {
                     gin_[k] = std::fabs(gi[k] - gin_[k]) < 1e-6f ? gi[k] : gin_[k] + (gi[k] - gin_[k]) * kGlide;
                     gout_[k] = std::fabs(go[k] - gout_[k]) < 1e-6f ? go[k] : gout_[k] + (go[k] - gout_[k]) * kGlide;
@@ -692,6 +745,19 @@ private:
         return false;
     }
 
+    // The host's MIDI to the OS, one message at a time and only between the driver's own messages and loads: the
+    // driver reads the OS's answer to those from its RAM, so nothing of the host's may be on the wire then. On the
+    // unit's control channel ($49BB, the SYSTEM pages' Control Chan, channel 7 as the unit starts: the one channel
+    // it takes modulation on [V: each source on each channel, and the DP/4 manual, System parameter 35]). An edit
+    // that waits goes after one message, so a stream of controllers does not hold the parameters up.
+    bool pump_midi(bool edit_waits) {
+        if (!mod_midi_.count || (edit_waits && midi_went_)) return midi_went_ = false;
+        ModMidi::Msg m = mod_midi_.pop();
+        m.b[0] = uint8_t((m.b[0] & 0xF0) | (m_->peek(0x49BB) & 0x0F));
+        m_->midi_in(m.b, m.n);
+        return midi_went_ = true;
+    }
+
     void tick() {
         const uint64_t now = m_->samples();
         const bool keyed = keyq_.poll(now, kHold, [this](int id, bool down) {
@@ -718,6 +784,8 @@ private:
             const bool may = quiet || keyq_.events() == 0;
             if (ed_ != Ed::None) {   // a SysEx message in flight: see it through first
                 edit_tick(now);
+            } else if (!m_->midi_idle()) {   // a message of the host's still on the wire
+                break;
             } else if (have_next_ && may && next_step(&s, &p)) {
                 const uint8_t msg[2] = {s, p};
                 m_->midi_in(msg, 2);
@@ -725,7 +793,11 @@ private:
                 step_status_ = s, step_program_ = p;
                 sent_at_ = now;
                 state_ = State::Sent;
-            } else if (may && !keys_used_ && !halted()) {
+            } else if (halted()) {
+                break;
+            } else if (pump_midi(may && !keys_used_ && edits_pending())) {
+                break;
+            } else if (may && !keys_used_) {
                 edit_tick(now);
             }
             break;
@@ -917,6 +989,12 @@ private:
             const uint16_t base = word(uint16_t(0x510d + u * 0x3c + 0x24));
             p.meter[u] = base >= 0x0800 && base <= 0x0e00 && !(base & 0x1ff) ? m_->esp((base - 0x0800) >> 9).gpr_raw(0xbf) : 0;
         }
+        for (int u = 0; u < 4; u++) {
+            const uint16_t at = word(uint16_t(0x510d + u * 0x3c + 0x1e));
+            if (at < 0x4000 || at > 0xc000 - 64) continue;
+            p.area_at[u] = at;
+            for (int k = 0; k < 64; k++) p.area[u][k] = m_->ram_at(uint32_t(at - 0x4000 + k));
+        }
         p.editing = edits_pending();
         p.edit_note = edit_note_;
         p.target_taken = target_taken_;
@@ -927,6 +1005,9 @@ private:
     enum class Ed { None, Param, Mode, Route, KeyDown, KeyUp };
 
     std::unique_ptr<Machine> m_;
+    kit::MidiQueue midiq_;   // the host's MIDI until the render reaches it, then until the OS can take it
+    ModMidi mod_midi_;
+    bool midi_went_ = false;
     ensoniq::AnalogStage* analog_ = nullptr;
     Edits wants_;
     uint32_t done_serial_[4][kSlots] = {}, bypass_done_[4] = {}, mode_done_[4] = {}, route_done_[3] = {};

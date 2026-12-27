@@ -228,6 +228,8 @@ void Machine::midi_in(const uint8_t *bytes, size_t n) {
 	for (size_t i = 0; i < n; i++) { t += uint64_t(cpu_->sci_char_cycles); cpu_->sci_rx_push(bytes[i], t); }
 }
 
+bool Machine::midi_idle() const { return cpu_->sci_rxq.empty(); }
+
 void Machine::key(int raw_code, bool down) {
 	uint64_t t = cpu_->cycles;
 	if (!acia_.rxq.empty()) t = std::max(t, acia_.rxq.back().first);
