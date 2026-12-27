@@ -1,0 +1,79 @@
+# The DP/4 alone, for Windows x64: the VST3 and the standalone app, unsigned, kept as a workflow
+# artifact. The steps are plugin.yml's windows job for one machine (same generator, JUCE tag, cache and
+# pluginval). There are no ROMs here: the plugin boots nothing, which is enough to check that a host
+# can load, run and save it.
+name: DP/4 for Windows
+
+on:
+  push:
+    branches: [main]
+    paths: ["dp4/**", "ensoniq/**", "shared/**", "CMakeLists.txt", ".github/workflows/dp4-windows.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dp4-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  JUCE_VERSION: "8.0.14"   # as plugin.yml
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      JUCE_DIR: ${{ github.workspace }}\..\JUCE
+      PLUGINVAL_VERSION: "v1.0.4"
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Cache JUCE
+        id: juce
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.JUCE_DIR }}
+          key: juce-windows-${{ env.JUCE_VERSION }}
+
+      - name: Fetch JUCE
+        if: steps.juce.outputs.cache-hit != 'true'
+        run: git clone --depth 1 --branch "$JUCE_VERSION" https://github.com/juce-framework/JUCE.git "$(cygpath -u "$JUCE_DIR")"
+
+      - name: Build the VST3, the standalone app and the editor_shot
+        run: |
+          cmake -S . -B build-plugin -G "Visual Studio 17 2022" -A x64 \
+            -DFETCHCONTENT_SOURCE_DIR_JUCE="$(cygpath -m "$JUCE_DIR")"
+          awk -F'\t' '$1 == "dp4" { print "PRODUCT=" $2 }' build-plugin/machines.tsv >> "$GITHUB_ENV"
+          cmake --build build-plugin --config Release --parallel 4 \
+            --target dp4_VST3 dp4_Standalone dp4_editor_shot
+
+      - name: Every editor page fits 1512 x 900 points
+        run: build-plugin/dp4/dp4_editor_shot_artefacts/Release/dp4_editor_shot.exe fit
+
+      - name: Validate the VST3
+        run: |
+          curl -fsSL -o pluginval.zip "https://github.com/Tracktion/pluginval/releases/download/$PLUGINVAL_VERSION/pluginval_Windows.zip"
+          echo "c08e61ce3b96db41636f8ec7e76f4c7e2c13ebdac7fa1b5a1f52b4f32ec715ab  pluginval.zip" | sha256sum -c
+          7z x -y -opluginval pluginval.zip > /dev/null   # the runner image has no unzip
+          ./pluginval/pluginval.exe --strictness-level 5 --skip-gui-tests --timeout-ms 300000 \
+            --validate "build-plugin/dp4/dp4_artefacts/Release/VST3/$PRODUCT.vst3"
+
+      - name: Package
+        run: |
+          name="$PRODUCT-dev-${GITHUB_SHA::7}-Windows-x64"
+          built=build-plugin/dp4/dp4_artefacts/Release
+          mkdir -p "package/$name"
+          shared/package_licences.sh "package/$name" dp4
+          cp -R "$built/VST3/$PRODUCT.vst3" "package/$name/"
+          cp "$built/Standalone/$PRODUCT.exe" "package/$name/"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dp4-windows-x64
+          path: package/
+          if-no-files-found: error
