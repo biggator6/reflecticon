@@ -3,7 +3,7 @@
 //
 // Parameters: engine A's and engine B's memory (1-200), a combi (0 = none, 1-200), which DSP serial
 // ports the plugin's audio goes in and out of. The SHARC program runs translated to native code (JIT)
-// wherever the translator is built (arm64) and the host allows it, interpreted elsewhere: the same
+// wherever the translator is built (arm64, x86-64 with AVX) and the host allows it, interpreted elsewhere: the same
 // output bit for bit, so it is not a setting. Memories and combis are chosen as the unit chooses them from MIDI: Bank Select and
 // Program Change on the firmware's own channel for each engine and for the combis, played into the
 // emulated UART at MIDI speed. The firmware then loads the DSP over its host link as it does on the

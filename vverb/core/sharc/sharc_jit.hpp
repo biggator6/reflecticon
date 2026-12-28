@@ -1,14 +1,19 @@
-// sharc_jit.hpp -- load-time translation of the SHARC program into AArch64 code (see sharc_jit.cpp).
+// sharc_jit.hpp -- load-time translation of the SHARC program into AArch64 or x86-64 code (see sharc_jit.cpp).
 //
 // The JIT is an accelerator of Core::run_, not a second model: it compiles a region of the
 // program reached from a given sequencer state, runs it, and leaves the core in exactly the state
 // the interpreter would have reached at the same instruction.  Anything it does not translate it
-// leaves to the interpreter.  Build with SH_NO_JIT (or on a host other than AArch64) to leave it out.
+// leaves to the interpreter.  Build with SH_NO_JIT (or on any other host) to leave it out.
 #pragma once
 #include <cstdint>
 
-#if defined(__aarch64__) && !defined(SH_NO_JIT)
+#if !defined(SH_NO_JIT)
+#if defined(__aarch64__)
 #define SH_JIT 1
+#elif defined(__x86_64__) || (defined(_M_X64) && !defined(_M_ARM64EC))
+#define SH_JIT 1
+#define SH_JIT_X64 1
+#endif
 #endif
 
 namespace sh {

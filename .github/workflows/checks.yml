@@ -81,7 +81,7 @@ jobs:
         run: |
           cmake -S . -B build-sanitize -G Ninja -DKIT_CHECKS_ONLY=ON -DKIT_SANITIZE=${{ matrix.sanitize }} \
             -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
-          cmake --build build-sanitize --target check_kit vverb_float_check h910_check_machine
+          cmake --build build-sanitize --target check_kit vverb_float_check vverb_jit_check h910_check_machine
       - name: The ROM-free tests under the sanitizers
         run: ctest --test-dir build-sanitize --output-on-failure
 

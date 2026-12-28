@@ -5,6 +5,9 @@
 #include "sharc_jit.hpp"
 #include <cfenv>
 #include <cstdio>
+#ifdef SH_JIT_X64
+#include <xmmintrin.h>
+#endif
 
 namespace sh {
 
@@ -457,8 +460,27 @@ namespace {
 struct FpRound {
 #ifndef SH_SOFT_FLOAT
     int old;
-    FpRound() : old(std::fegetround()) { if (old != FE_TOWARDZERO) std::fesetround(FE_TOWARDZERO); }
-    ~FpRound() { if (old != FE_TOWARDZERO) std::fesetround(old); }
+    FpRound() : old(std::fegetround())
+    {
+        if (old != FE_TOWARDZERO) std::fesetround(FE_TOWARDZERO);
+#ifdef SH_JIT_X64
+        csr = _mm_getcsr();
+        if (!(csr & DAZ)) _mm_setcsr(csr | DAZ);
+#endif
+    }
+    ~FpRound()
+    {
+#ifdef SH_JIT_X64
+        if (!(csr & DAZ)) _mm_setcsr(_mm_getcsr() & ~DAZ);
+#endif
+        if (old != FE_TOWARDZERO) std::fesetround(old);
+    }
+#ifdef SH_JIT_X64
+    // denormals-are-zero: how translated code reads a denormal operand as a signed zero
+    // (sharc_jit_x64.hpp).  The interpreter flushes them itself (hf_ftz): the same results either way
+    static constexpr unsigned DAZ = 0x40;
+    unsigned csr;
+#endif
 #endif
 };
 }

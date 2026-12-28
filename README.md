@@ -2,7 +2,8 @@
 
 > **This is a modified fork** of [joelanders/reflecticon](https://github.com/joelanders/reflecticon), changed in December 2026.
 > It adds MIDI modulation to the DP/4 and redesigns the DP/4's extended controls view. A Windows build of the DP/4
-> is made by [`dp4-windows.yml`](.github/workflows/dp4-windows.yml). As with the original, you supply your own ROMs.
+> is made by [`dp4-windows.yml`](.github/workflows/dp4-windows.yml). It also gives the V-Verb an x86-64 translator, for about half
+> the CPU on Intel and AMD processors, built for Windows by [`vverb-windows.yml`](.github/workflows/vverb-windows.yml). As with the original, you supply your own ROMs.
 
 This started as an emulation of one reverb machine from the service manual schematics: the 1978 Lexicon 224 (and 224x and 224xl).
 

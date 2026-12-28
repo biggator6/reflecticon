@@ -11,7 +11,8 @@ built from the firmware's contents stay there.
 | `arm7/vv_system.cpp/.hpp` | `model/arm7/` | fixed-size UART queues (nothing allocates while running); the LCD's two KS0108-style controllers and the LED word on the panel chain, new; skipping pure loops, new |
 | `arm7/vendor/skyemu/` | `model/arm7/vendor/skyemu/` | none: SkyEmu's `arm7.h` and `sb_types.h` (MIT), with its `LICENSE` (as `LICENSE-skyemu`), `README.md` (source, commit) and `SHA256SUMS` |
 | `sharc/sharc*.cpp/.hpp` | `model/sharc/` | fixed audio and SPI buffers; no snapshot or poke loaders; the translator can be switched off while running and falls back to the interpreter without executable memory; decoding allocates nothing once running; A6 and A7 below; `sharc_port.hpp` (new): portable fallbacks for MSVC |
-| `sharc/vendor/` | `model/sharc/third_party/` | none: AsmJit 1.21.0 (zlib licence), core and AArch64 only (its `README.md`) |
+| `sharc/vendor/` | `model/sharc/third_party/` | AsmJit 1.21.0 (zlib licence), core and AArch64; its x86 backend added here from the same upstream commit (its `README.md`) |
+| `sharc/sharc_jit_x64.hpp`, `../tests/jit_check.cpp` | - | new: the translator's x86-64 emitter; the translator against the interpreter on random programs, in `ctest`, no firmware needed |
 | `../tests/float_check.cpp` | `model/sharc/test/` | none; in `ctest`, and run by the Windows CI job under MSVC |
 | `vverb_unit.cpp/.hpp` | `model/arm7/test/unit_sharc.cpp` | the coupled unit of the research project's stage-4 check, without its audit code; the front panel, new |
 
@@ -186,8 +187,9 @@ Tags: [S] from the firmware's code, [D] datasheet, [E] measured, [I] inferred, [
 
 CPU, one M2 Pro core, `process()` only (`check_machine` 6; the unit runs at its 96 kHz, so the
 host rate changes only the resampling): translated 35-37 %, interpreted 58-60 % at 48 and 96 kHz.
-The translator is built for arm64 only. Elsewhere (x86-64, Windows) the interpreter runs alone;
-under MSVC with `sharc_port.hpp`'s fallbacks (forced on macOS with `SH_PORTABLE`: the same output
+The translator is built for arm64 and x86-64 (`sharc_jit.cpp`, and `sharc_jit_x64.hpp` for the
+latter's code; it needs AVX, and a processor without it interprets). On Windows on ARM and
+elsewhere the interpreter runs alone; under MSVC with `sharc_port.hpp`'s fallbacks (forced on macOS with `SH_PORTABLE`: the same output
 bit for bit as the native build on seven settings) it took 64-65 % here.
 
 Latency. A block's input comes out of the DSP program two blocks later (32 frames at 96 kHz): the

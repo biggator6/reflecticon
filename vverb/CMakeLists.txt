@@ -2,8 +2,9 @@
 # once released. Rflx is shared by every reflecticon plugin (the 224 first used it).
 #
 # Under MSVC (the Windows plugins) the interpreter uses the portable fallbacks of
-# core/sharc/sharc_port.hpp (128-bit integers, bit scans, no threaded dispatch). The SHARC translator (JIT, AArch64 only) is built where the target has
-# an arm64 slice; elsewhere the interpreter runs alone (same results, more CPU). core/SOURCE.md has both.
+# core/sharc/sharc_port.hpp (128-bit integers, bit scans, no threaded dispatch). The SHARC translator (JIT)
+# is built for arm64 (not under MSVC) and for x86-64; elsewhere, and on an x86-64 processor without AVX, the
+# interpreter runs alone (same results, more CPU). core/SOURCE.md has both.
 
 # ARM side: the vendored SkyEmu core (unmodified, core/arm7/vendor/skyemu) in its one C file
 add_library(vverb_arm7 STATIC core/arm7/arm7_core.c)
@@ -11,22 +12,32 @@ set_target_properties(vverb_arm7 PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_C
 target_include_directories(vverb_arm7 PRIVATE core/arm7/vendor/skyemu)
 target_compile_options(vverb_arm7 PRIVATE $<IF:$<C_COMPILER_ID:MSVC>,/O2 /w,-O2 -w>)
 
-# AsmJit (zlib licence, core/sharc/vendor/asmjit), only for an arm64 target
-set(VVERB_JIT OFF)
-if(NOT MSVC AND (CMAKE_OSX_ARCHITECTURES MATCHES "arm64" OR (NOT CMAKE_OSX_ARCHITECTURES AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64|ARM64)$")))
-    set(VVERB_JIT ON)
+# AsmJit (zlib licence, core/sharc/vendor/asmjit), only for an arm64 or x86-64 target, with that
+# target's backend alone
+set(VVERB_JIT "")
+if(APPLE AND CMAKE_OSX_ARCHITECTURES)
+    set(VVERB_CPU "${CMAKE_OSX_ARCHITECTURES}")
+elseif(MSVC)
+    set(VVERB_CPU "${CMAKE_CXX_COMPILER_ARCHITECTURE_ID}")   # the target: X86, x64, ARM64
+else()
+    set(VVERB_CPU "${CMAKE_SYSTEM_PROCESSOR}")
 endif()
-set(VVERB_ASMJIT_DEFS ASMJIT_STATIC ASMJIT_NO_X86 ASMJIT_NO_COMPILER ASMJIT_NO_BUILDER)
+if(VVERB_CPU MATCHES "^(arm64|aarch64|ARM64)$" AND NOT MSVC)
+    set(VVERB_JIT arm)
+elseif(VVERB_CPU MATCHES "^(x86_64|AMD64|amd64|x64)$" AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+    set(VVERB_JIT x86)
+endif()
 if(VVERB_JIT)
     file(GLOB VVERB_ASMJIT_SRC CONFIGURE_DEPENDS
          core/sharc/vendor/asmjit/asmjit/core/*.cpp
-         core/sharc/vendor/asmjit/asmjit/arm/*.cpp
+         core/sharc/vendor/asmjit/asmjit/${VVERB_JIT}/*.cpp
          core/sharc/vendor/asmjit/asmjit/support/*.cpp)
     add_library(vverb_asmjit STATIC ${VVERB_ASMJIT_SRC})
     set_target_properties(vverb_asmjit PROPERTIES POSITION_INDEPENDENT_CODE ON)
-    target_compile_definitions(vverb_asmjit PUBLIC ${VVERB_ASMJIT_DEFS})
+    target_compile_definitions(vverb_asmjit PUBLIC ASMJIT_STATIC ASMJIT_NO_COMPILER ASMJIT_NO_BUILDER
+        $<IF:$<STREQUAL:${VVERB_JIT},x86>,ASMJIT_NO_AARCH64,ASMJIT_NO_X86>)
     target_include_directories(vverb_asmjit PUBLIC core/sharc/vendor/asmjit)
-    target_compile_options(vverb_asmjit PRIVATE -O2 -w)
+    target_compile_options(vverb_asmjit PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,/O2 /w,-O2 -w>)
 endif()
 
 # The unit: the A7S board, the SHARC board and interpreter (+ translator), the link between them.
@@ -74,3 +85,9 @@ target_compile_options(vverb_check_machine PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,
 add_executable(vverb_float_check tests/float_check.cpp)
 target_compile_options(vverb_float_check PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,/O2 /fp:strict,-O2 -frounding-math -ffp-contract=off>)
 add_test(NAME vverb_float_check COMMAND vverb_float_check)
+
+# The SHARC translator against the interpreter on random programs: no firmware needed.
+add_executable(vverb_jit_check tests/jit_check.cpp)
+target_link_libraries(vverb_jit_check PRIVATE vverb_unit)
+target_compile_options(vverb_jit_check PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,/O2,-O2>)
+add_test(NAME vverb_jit_check COMMAND vverb_jit_check)

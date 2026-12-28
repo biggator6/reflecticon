@@ -516,6 +516,7 @@ SH_AI FR falu_value(const PE& p, int op, int rx, int ry)
         bool scaled = op & 0x10;
         int32_t x = s32(bx);
         int32_t n = scaled ? s32(by) : 0;
+        n = n < -4096 ? -4096 : n > 4096 ? 4096 : n;        // far past either end of the range already: no int overflow below
         FR r;
         if (x == 0) r = {0, AZ, 0};
         else {

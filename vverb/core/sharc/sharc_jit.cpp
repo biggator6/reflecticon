@@ -1,4 +1,4 @@
-// sharc_jit.cpp -- load-time translation of the running SHARC program into AArch64 code.
+// sharc_jit.cpp -- load-time translation of the running SHARC program into AArch64 or x86-64 code.
 //
 // Nothing here knows the program.  A region is compiled from a sequencer state the first times
 // Core::run_ reaches it (canonical state at pc, with the active loops), and covers everything
@@ -14,6 +14,8 @@
 // becomes a branch to its code, which closes the loops.  Every point where generated code can
 // leave has a known symbolic state, and the exit writes exactly that state into the core's
 // members, so the interpreter carries on from the same state it would have reached itself.
+//
+// The AArch64 emitter is below; the x86-64 one, the same translator, is sharc_jit_x64.hpp.
 //
 // What the generated code keeps in host registers: the instruction count (x20).  Everything else
 // lives in Core, as the interpreter has it.  Each instruction is executed by its decoded handler
@@ -35,7 +37,11 @@
 #include "sharc.hpp"
 
 #ifdef SH_JIT
+#ifdef SH_JIT_X64
+#include <asmjit/x86.h>
+#else
 #include <asmjit/a64.h>
+#endif
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -50,7 +56,12 @@ using asmjit::ErrorHandler;
 using asmjit::JitRuntime;
 using asmjit::Label;
 using asmjit::kErrorOk;
+#ifdef SH_JIT_X64
+using namespace asmjit::x86;
+using asmjit::imm;
+#else
 using namespace asmjit::a64;
+#endif
 
 namespace {
 
@@ -163,6 +174,9 @@ namespace {
 constexpr size_t MAX_STATES = 4096;
 constexpr uint32_t MASK24 = 0xFFFFFF;
 
+#ifdef SH_JIT_X64
+#include "sharc_jit_x64.hpp"
+#else
 struct Tr {
     Core& c;
     const Off& o;
@@ -814,6 +828,7 @@ struct Tr {
         a.ret(x30);
     }
 };
+#endif
 
 EKey ekey(const Core& c, uint32_t pc)
 {
@@ -866,7 +881,12 @@ Region* Jit::Impl::compile(const EKey& k, int generation)
     return R;
 }
 
-Jit::Jit(Core& c) : p(new Impl(c)) {}
+Jit::Jit(Core& c) : p(new Impl(c))
+{
+#ifdef SH_JIT_X64
+    if (!p->rt.cpu_features().x86().has_avx()) p->refused = true;    // interpret everything
+#endif
+}
 Jit::~Jit() { delete p; }
 
 int Jit::run(uint32_t pc, uint64_t lim)

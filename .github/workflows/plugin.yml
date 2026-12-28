@@ -184,6 +184,11 @@ jobs:
           cmake --build build-machines --config Release --target vverb_float_check
           build-machines/vverb/Release/vverb_float_check.exe
 
+      - name: Check the V-Verb's x86-64 translator under MSVC
+        run: |
+          cmake --build build-machines --config Release --target vverb_jit_check
+          build-machines/vverb/Release/vverb_jit_check.exe
+
       - name: Validate their VST3s
         run: |
           for m in $MACHINES; do
